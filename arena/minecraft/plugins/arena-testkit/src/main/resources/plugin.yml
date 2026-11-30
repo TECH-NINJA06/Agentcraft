@@ -1,0 +1,8 @@
+name: ArenaTestkit
+main: arena.testkit.TestkitPlugin
+version: 0.1.0
+api-version: "1.21.11"
+description: Gate tests only. Never install on a real match server.
+commands:
+  atk:
+    description: Test scenario control (console only)

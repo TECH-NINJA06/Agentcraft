@@ -1,0 +1,6 @@
+name: ArenaReferee
+main: arena.referee.RefereePlugin
+version: 0.1.0
+api-version: "1.21.11"
+# Must be listening before any world, and therefore any dragon, is loaded.
+load: STARTUP

@@ -1,0 +1,10 @@
+# Leave blank to start a new match on every boot. Set it to resume that match's log.
+match_id: ""
+
+# Directory for event logs, relative to the server folder.
+log_dir: arena-logs
+
+# Registered agents. Online mode: mc_uuid. Private offline dev server: mc_username is enough.
+agents: []
+#  - agent_id: a_example
+#    mc_uuid: 00000000-0000-0000-0000-000000000000
