@@ -2,11 +2,13 @@
 // container contract, plus AGENT_MODEL, AGENT_DATA and AGENT_PLANNER (llm or scripted).
 import { appendFileSync, mkdirSync } from 'node:fs'
 import { join } from 'node:path'
+import { authenticate } from './auth.ts'
 import { Agent, Died, Disconnected, SkillError, sleep, type Config } from './agent.ts'
 import { SKILLS, describe, reject, type Step } from './catalog.ts'
 import { nextMilestone, reached, scripted, skip } from './goals.ts'
 import { Memory } from './memory.ts'
 import { Planner } from './planner.ts'
+import { plannerConfig } from './provider.ts'
 
 const env = process.env
 const config: Config = {
@@ -20,12 +22,7 @@ mkdirSync(config.dataDir, { recursive: true })
 const memory = new Memory(join(config.dataDir, 'memory.json'))
 const planner = env.AGENT_PLANNER === 'scripted'
   ? null
-  : new Planner({
-    url: env.INFERENCE_PROXY_URL ?? 'http://127.0.0.1:11434/v1',
-    model: env.AGENT_MODEL ?? 'qwen3.5:4b',
-    ...(env.INFERENCE_KEY ? { key: env.INFERENCE_KEY } : {}),
-    timeoutMs: 60000
-  })
+  : new Planner(plannerConfig(env))
 
 /** One line per decision and outcome, so a run can be studied afterwards. */
 function journal (entry: Record<string, unknown>): void {
@@ -129,8 +126,11 @@ async function live (a: Agent): Promise<void> {
 for (let attempt = 0; ; attempt++) {
   const a = new Agent(config, memory)
   try {
+    const admitted = authenticate(a.bot, env.ARENA_TOKEN)
+    admitted.catch(() => {}) // reported below, once the agent itself is ready
     await a.ready()
-    journal({ connected: true, planner: planner ? env.AGENT_MODEL ?? 'qwen3.5:4b' : 'scripted' })
+    await admitted
+    journal({ connected: true, planner: planner ? plannerConfig(env).model : 'scripted' })
     await live(a)
     a.log('reached the End')
     journal({ finished: true, milestones: memory.data.milestones, deaths: memory.data.deaths.length, usage: planner?.usage })

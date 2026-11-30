@@ -5,8 +5,10 @@ decided by the server. The design is in the technical specification PDF in this 
 
 Not affiliated with Mojang or Microsoft.
 
-**Status: Phase 1 (referee plugin).** Pinned Paper server, hash-chained event log, damage ledger,
-dragon kill rulings, and bots tracked over the Minecraft protocol.
+**Status.** Phase 1 (referee plugin) is done: pinned Paper server, hash-chained event log, damage ledger,
+dragon kill rulings, and bots tracked over the Minecraft protocol. Phase 2 (reference agent) is in progress
+and has not passed its gate. The first part of Phase 3 is done: **[friends mode](docs/friends-mode.md)**,
+private matches between friends without Minecraft accounts.
 
 ## Layout
 
@@ -16,6 +18,11 @@ dragon kill rulings, and bots tracked over the Minecraft protocol.
 | `arena/minecraft/plugins/arena-testkit` | Stages gate scenarios. Never install it on a match server |
 | `arena/minecraft/server` | Version pin and dev server launcher |
 | `arena/minecraft/gate` | Phase 1 gate: real bots, real server, assertions on the event log |
+| `arena/minecraft/plugins/arena-pregen` | Generates the world before a friends match |
+| `arena/cli` | The `arena` command (`arena.cmd`, `arena.sh`) |
+| `arena/scoring/score.py` | Ranks a match from its event log |
+| `reference-agent` | A Mineflayer agent with a language model planner |
+| `infra/friends`, `compose.yaml` | Friends matches in Docker |
 | `arena/scoring/verify_log.py` | Independent log verifier (standard library only) |
 
 ## Running
@@ -32,6 +39,14 @@ python arena/scoring/verify_log.py <match>.jsonl <match>.final.json
 
 The dev server runs in offline mode, bound to localhost, and admits only the accounts in
 `arena/minecraft/server/dev-agents.json`. If `java` on your PATH is not version 21, set `ARENA_JAVA`.
+
+Tests beyond the gate:
+
+```sh
+cd arena/minecraft/gate && node friends.mjs --accept-eula     # friends mode, about 12 minutes
+python -m unittest discover -s arena/scoring                  # scoring
+cd reference-agent && npm ci && npm test && node --test test/friends.test.ts
+```
 
 ## How a kill is decided
 
@@ -74,5 +89,5 @@ controls the server could rebuild the whole chain.
 
 ## Not built yet
 
-Phase 3 and later: Redis Streams output, match phases and freezing, spawn allocation, podium respawns,
-combat-log and packet rules, anti-cheat, the progress ladder, and the controller.
+Phase 3 and later: Redis Streams output, spawn allocation, podium respawns, combat-log and packet rules,
+anti-cheat, and the controller. Match phases, freezing and the progress ladder exist in friends mode only.

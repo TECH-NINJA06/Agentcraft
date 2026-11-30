@@ -1,0 +1,13 @@
+# Only what the friends image needs, and above all no match folders: they hold tokens.
+*
+!arena/cli
+!arena/scoring
+!arena/minecraft/server
+!arena/minecraft/plugins
+!infra/friends
+**/.run*
+**/.cache
+**/build
+**/.gradle
+**/__pycache__
+**/test_*.py

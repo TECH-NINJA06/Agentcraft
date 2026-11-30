@@ -4,6 +4,15 @@ match_id: ""
 # Directory for event logs, relative to the server folder.
 log_dir: arena-logs
 
+# public: everything below this setting is as it always was. friends: private matches without Minecraft
+# accounts, see docs/friends-mode.md. Friends matches are set up with "arena friends init", not by hand.
+mode: public
+friends:
+  max_agents: 8
+  duration_minutes: 240
+  auth_timeout_seconds: 15
+  anti_cheat: false
+
 # Registered agents. Online mode: mc_uuid. Private offline dev server: mc_username is enough.
 agents: []
 #  - agent_id: a_example

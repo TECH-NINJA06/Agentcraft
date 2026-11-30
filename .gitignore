@@ -1,7 +1,9 @@
 node_modules/
 build/
 .gradle/
-.run/
+.run*/
 .cache/
 __pycache__/
 .env
+# Friends matches hold tokens
+friends-match*/

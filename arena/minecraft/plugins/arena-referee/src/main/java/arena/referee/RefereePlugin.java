@@ -79,6 +79,7 @@ public final class RefereePlugin extends JavaPlugin implements Listener {
             Bukkit.getPluginManager().registerEvents(l, this);
         }
         telemetry.start();
+        FriendsMode.installIfConfigured(this);
         getLogger().info("Match " + matchId + ", " + agents.size() + " agents, log in " + logDir.toAbsolutePath());
     }
 

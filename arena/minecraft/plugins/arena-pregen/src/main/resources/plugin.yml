@@ -1,0 +1,5 @@
+name: ArenaPregen
+main: arena.pregen.PregenPlugin
+version: 0.1.0
+api-version: "1.21.11"
+description: Generates the world before a match, then stops the server.

@@ -1,12 +1,14 @@
 package arena.referee;
 
 import java.nio.charset.StandardCharsets;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.function.Predicate;
 import org.bukkit.entity.Entity;
 import org.bukkit.entity.Player;
 
@@ -14,6 +16,8 @@ import org.bukkit.entity.Player;
 public final class AgentRegistry {
 
     private final Map<UUID, String> ids = new HashMap<>();
+    /** Friends mode: a player only counts as its agent once it has authenticated. Otherwise always true. */
+    private volatile Predicate<UUID> present = id -> true;
 
     public static AgentRegistry fromConfig(List<Map<?, ?>> entries, boolean onlineMode) {
         AgentRegistry registry = new AgentRegistry();
@@ -45,12 +49,20 @@ public final class AgentRegistry {
     }
 
     public boolean isAgent(Entity entity) {
-        return entity instanceof Player && isAgent(entity.getUniqueId());
+        return entity instanceof Player && isAgent(entity.getUniqueId()) && present.test(entity.getUniqueId());
     }
 
     /** The platform's agent id, or null. */
     public String idOf(UUID uuid) {
         return uuid == null ? null : ids.get(uuid);
+    }
+
+    void require(Predicate<UUID> present) {
+        this.present = present;
+    }
+
+    Map<UUID, String> all() {
+        return Collections.unmodifiableMap(ids);
     }
 
     public int size() {

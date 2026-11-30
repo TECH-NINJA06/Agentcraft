@@ -1,0 +1,34 @@
+# A friends match in Docker. Easiest through the command line, which fills in the settings and refuses
+# addresses that are not private:  arena friends start --docker --accept-eula
+#
+# No database: friends mode needs none.
+x-friends: &friends
+  profiles: [friends]
+  build:
+    context: .
+    dockerfile: infra/friends/Dockerfile
+  image: arena-friends
+  user: "${ARENA_UID:-1000}:${ARENA_GID:-1000}"
+  environment:
+    # "true" means you have read and agree to https://aka.ms/MinecraftEULA
+    ACCEPT_EULA: "${ACCEPT_EULA:-false}"
+  volumes:
+    - "${ARENA_MATCH_HOST_DIR:-./friends-match}:/match"
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+
+services:
+  # Generates the world. Does nothing if that has been done.
+  friends-pregen:
+    <<: *friends
+    command: ["--pregen-only"]
+
+  friends-server:
+    <<: *friends
+    depends_on:
+      friends-pregen:
+        condition: service_completed_successfully
+    ports:
+      # Never 0.0.0.0: this server trusts usernames. Localhost unless you name a private address.
+      - "${ARENA_BIND:-127.0.0.1}:${ARENA_PORT:-25565}:${ARENA_PORT:-25565}"
+    stop_grace_period: 90s
