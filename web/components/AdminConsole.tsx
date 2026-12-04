@@ -179,7 +179,6 @@ export function AdminConsole() {
     [adminFetch],
   );
 
-  // Poll jobs & open log tail every 4s while any job is active
   useEffect(() => {
     if (activeJobsCount === 0 && !logMatchId) return;
     const id = setInterval(() => {
@@ -187,13 +186,16 @@ export function AdminConsole() {
         .then((d) => setJobs((d.jobs ?? []) as AdminJob[]))
         .catch(() => {});
       if (logMatchId) {
-        adminFetch(`matches/${logMatchId}/logs?lines=100`)
+        const path = logAgentId
+          ? `matches/${logMatchId}/agents/${logAgentId}/logs?lines=100`
+          : `matches/${logMatchId}/logs?lines=100`;
+        adminFetch(path)
           .then((d) => setLogs(d as AdminLogsResponse))
           .catch(() => {});
       }
     }, 4000);
     return () => clearInterval(id);
-  }, [activeJobsCount, logMatchId, adminFetch]);
+  }, [activeJobsCount, logMatchId, logAgentId, adminFetch]);
 
   const handleUnlock = async (e: FormEvent) => {
     e.preventDefault();
@@ -730,17 +732,12 @@ export function AdminConsole() {
           {/* Paper server.log tail viewer */}
           {logMatchId && (
             <section className="rounded-xl border border-zinc-800 bg-zinc-950 p-4">
-              <div className="mb-2 flex items-center justify-between">
+              <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
                 <h3 className="font-mono text-xs font-semibold text-zinc-300">
-                  server.log — {logMatchId}
+                  {logAgentId ? `agents/${logAgentId}.log` : "server.log"} —{" "}
+                  {logMatchId}
                 </h3>
                 <div className="flex items-center gap-2 text-xs">
-                  <button
-                    onClick={() => loadLogs(logMatchId)}
-                    className="rounded border border-zinc-700 px-2 py-0.5 text-zinc-300 hover:bg-zinc-800"
-                  >
-                    {logsLoading ? "Loading..." : "Refresh tail"}
-                  </button>
                   <select
                     value={logAgentId}
                     onChange={(e) => loadLogs(logMatchId, e.target.value)}
@@ -754,8 +751,15 @@ export function AdminConsole() {
                     ))}
                   </select>
                   <button
+                    onClick={() => loadLogs(logMatchId, logAgentId)}
+                    className="rounded border border-zinc-700 px-2 py-0.5 text-zinc-300 hover:bg-zinc-800"
+                  >
+                    {logsLoading ? "Loading..." : "Refresh tail"}
+                  </button>
+                  <button
                     onClick={() => {
                       setLogMatchId(null);
+                      setLogAgentId("");
                       setLogs(null);
                     }}
                     className="text-zinc-500 hover:text-zinc-200"
@@ -767,7 +771,7 @@ export function AdminConsole() {
               <pre className="max-h-72 overflow-auto rounded-lg bg-black p-3 font-mono text-[11px] leading-relaxed text-zinc-300">
                 {logs?.exists
                   ? logs.lines.join("\n") || "(log file empty)"
-                  : "No server.log on disk for this match yet."}
+                  : "No log file on disk for this selection yet."}
               </pre>
             </section>
           )}
