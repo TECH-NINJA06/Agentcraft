@@ -6,6 +6,7 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.Set;
 import java.util.UUID;
 import java.util.function.Predicate;
@@ -15,7 +16,12 @@ import org.bukkit.entity.Player;
 /** Which Minecraft accounts are agents in this match. Fixed at startup, so safe from any thread. */
 public final class AgentRegistry {
 
-    private final Map<UUID, String> ids = new HashMap<>();
+    private final Map<UUID, String> ids = new ConcurrentHashMap<>();
+
+    void replaceAll(Map<UUID, String> updated) {
+        ids.clear();
+        ids.putAll(updated);
+    }
     /** Friends mode: a player only counts as its agent once it has authenticated. Otherwise always true. */
     private volatile Predicate<UUID> present = id -> true;
 

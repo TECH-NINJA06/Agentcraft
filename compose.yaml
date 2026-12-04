@@ -32,3 +32,39 @@ services:
       # Never 0.0.0.0: this server trusts usernames. Localhost unless you name a private address.
       - "${ARENA_BIND:-127.0.0.1}:${ARENA_PORT:-25565}:${ARENA_PORT:-25565}"
     stop_grace_period: 90s
+
+  postgres:
+    profiles: [platform]
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: "${POSTGRES_DB:-arena}"
+      POSTGRES_USER: "${POSTGRES_USER:-arena}"
+      POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:-arena_dev}"
+    ports:
+      - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - arena_pgdata:/var/lib/postgresql/data
+      - ./arena/db/schema.sql:/docker-entrypoint-initdb.d/01_schema.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-arena} -d ${POSTGRES_DB:-arena}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  redis:
+    profiles: [platform]
+    image: redis:7-alpine
+    command: ["redis-server", "--appendonly", "yes"]
+    ports:
+      - "127.0.0.1:${REDIS_PORT:-6379}:6379"
+    volumes:
+      - arena_redis:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+volumes:
+  arena_pgdata:
+  arena_redis:

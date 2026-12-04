@@ -1,10 +1,17 @@
 package arena.referee;
 
 import com.destroystokyo.paper.event.entity.EntityAddToWorldEvent;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.function.Consumer;
+import org.bukkit.Bukkit;
+import org.bukkit.Location;
+import org.bukkit.World;
+import org.bukkit.boss.DragonBattle;
 import org.bukkit.entity.EnderCrystal;
 import org.bukkit.entity.EnderDragon;
 import org.bukkit.event.EventHandler;
@@ -66,6 +73,10 @@ public final class DragonReferee implements Listener {
                 "damage_unattributed", Json.round(c.unattributedDamage())));
         referee.getLogger().info("Dragon killed: " + v.status() + " agent=" + agent + " tick=" + v.killTick()
                 + (v.reason() == null ? "" : " reason=" + v.reason()));
+
+                if (onVerdict != null) {
+            onVerdict.accept(new KillSummary(dragon, v, agent));
+        }
     }
 
     @EventHandler(priority = EventPriority.MONITOR)
@@ -100,5 +111,40 @@ public final class DragonReferee implements Listener {
 
     private static String id(EnderDragon d) {
         return d.getUniqueId().toString();
+    }
+
+    public record KillSummary(UUID dragon, DragonCase.Verdict verdict, String agentId) {}
+
+    private Consumer<KillSummary> onVerdict;
+
+    void onVerdict(Consumer<KillSummary> listener) {
+        this.onVerdict = listener;
+    }
+
+    /** Triggers a vanilla 4-crystal dragon respawn for podium mode. */
+    boolean respawnDragon(World end) {
+        if (end == null || end.getEnvironment() != World.Environment.THE_END) {
+            return false;
+        }
+        DragonBattle battle = end.getEnderDragonBattle();
+        if (battle == null || battle.getEnderDragon() != null) {
+            return false;
+        }
+        end.setChunkForceLoaded(0, 0, true);
+        Location portal = battle.getEndPortalLocation();
+        if (portal == null) {
+            portal = new Location(end, 0, end.getHighestBlockYAt(0, 0), 0);
+        }
+        int[][] offsets = {{3, 0}, {-3, 0}, {0, 3}, {0, -3}};
+        List<EnderCrystal> crystals = new ArrayList<>(4);
+        for (int[] o : offsets) {
+            Location at = new Location(end, portal.getBlockX() + o[0] + 0.5, portal.getBlockY() + 1.0, portal.getBlockZ() + o[1] + 0.5);
+            EnderCrystal c = end.spawn(at, EnderCrystal.class, crystal -> crystal.setShowingBottom(false));
+            crystals.add(c);
+        }
+        boolean started = battle.initiateRespawn(crystals);
+        referee.emit("dragon.respawn_initiated", null, Json.of("started", started));
+        Bukkit.getScheduler().runTaskLater(referee, () -> end.setChunkForceLoaded(0, 0, false), 400L);
+        return started;
     }
 }

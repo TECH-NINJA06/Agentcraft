@@ -4,14 +4,41 @@ match_id: ""
 # Directory for event logs, relative to the server folder.
 log_dir: arena-logs
 
-# public: everything below this setting is as it always was. friends: private matches without Minecraft
-# accounts, see docs/friends-mode.md. Friends matches are set up with "arena friends init", not by hand.
+# public: bare referee (Phase 1/2 gates).
+# friends: private matches without Minecraft accounts, see docs/friends-mode.md.
+# managed: full multiplayer lifecycle controlled by the orchestrator over the signed HTTP channel.
 mode: public
+
 friends:
   max_agents: 8
   duration_minutes: 240
   auth_timeout_seconds: 15
   anti_cheat: false
+
+# Async Redis Streams publisher (publishes to arena:events:<match_id>).
+# Local JSONL remains the source of truth even if Redis is unreachable.
+redis:
+  enabled: false
+  host: "127.0.0.1"
+  port: 6379
+  password: ""
+
+# Private-network HMAC-SHA256 HTTP control channel (used when mode is managed; no RCON).
+# hmac_secret must be at least 32 characters when mode: managed is active.
+control:
+  bind: "127.0.0.1"
+  port: 25585
+  hmac_secret: ""
+
+# Managed multiplayer rules (defaults: 72h cap, top-3 podium, 5-min dragon respawn, 10-min spawn protection).
+managed:
+  duration_minutes: 4320
+  podium_places: 3
+  podium_respawn_seconds: 300
+  spawn_radius: 250
+  spawn_protection_seconds: 600
+  combat_log_seconds: 15
+  reconnect_cooldown_seconds: 10
 
 # Registered agents. Online mode: mc_uuid. Private offline dev server: mc_username is enough.
 agents: []

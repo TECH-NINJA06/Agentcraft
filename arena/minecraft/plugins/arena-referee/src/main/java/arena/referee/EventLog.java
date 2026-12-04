@@ -25,6 +25,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.function.Consumer;
+import java.util.function.BiConsumer;
 
 /**
  * Append-only, hash-chained event log: one JSON object per line.
@@ -62,9 +63,16 @@ public final class EventLog {
     private volatile Throwable failure;
 
     /** Opens or resumes a log. Throws if an existing log does not verify. */
+    private final BiConsumer<Long, String> sink;
+
     public EventLog(Path file, String matchId, Consumer<Throwable> onFailure) throws IOException {
+        this(file, matchId, onFailure, null);
+    }
+
+    public EventLog(Path file, String matchId, Consumer<Throwable> onFailure, BiConsumer<Long, String> sink) throws IOException {
         this.matchId = matchId;
         this.onFailure = onFailure;
+        this.sink = sink;
         this.resume = recover(file, matchId);
         this.nextSeq = resume.lastSeq + 1;
         this.lastHash = resume.lastHash;
@@ -108,6 +116,7 @@ public final class EventLog {
     private void drain() {
         try {
             List<Pending> batch = new ArrayList<>();
+            List<Map.Entry<Long, String>> committed = new ArrayList<>();
             boolean done = false;
             while (!done) {
                 batch.add(queue.take());
@@ -117,7 +126,11 @@ public final class EventLog {
                     if (p == POISON) {
                         done = true;
                     } else {
-                        bytes.write(encode(p));
+                        byte[] line = encode(p);
+                        bytes.write(line);
+                        if (sink != null) {
+                            committed.add(Map.entry(p.seq, new String(line, 0, line.length - 1, StandardCharsets.UTF_8)));
+                        }
                     }
                 }
                 batch.clear();
@@ -126,6 +139,12 @@ public final class EventLog {
                     channel.write(buffer);
                 }
                 channel.force(false);
+                if (sink != null && !committed.isEmpty()) {
+                    for (var item : committed) {
+                        sink.accept(item.getKey(), item.getValue());
+                    }
+                    committed.clear();
+                }
             }
         } catch (Throwable t) {
             failure = t;

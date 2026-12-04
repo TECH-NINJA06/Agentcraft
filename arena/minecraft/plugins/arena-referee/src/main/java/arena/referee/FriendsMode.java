@@ -47,9 +47,9 @@ final class FriendsMode implements Listener {
     static void installIfConfigured(RefereePlugin referee) throws IOException {
         String mode = referee.getConfig().getString("mode", "public").trim().toLowerCase(Locale.ROOT);
         switch (mode) {
-            case "public" -> { }
-            case "friends" -> new FriendsMode(referee).install();
-            default -> throw new IllegalArgumentException("mode must be friends or public, not " + mode);
+         case "public", "managed" -> { }
+         case "friends" -> new FriendsMode(referee).install();
+         default -> throw new IllegalArgumentException("mode must be friends, public, or managed, not " + mode);
         }
     }
 

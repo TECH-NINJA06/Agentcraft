@@ -31,8 +31,18 @@ public final class RefereePlugin extends JavaPlugin implements Listener {
     private EventLog log;
     private Path logDir;
     private String matchId;
+    private RedisStreamSink redis;
+    private ManagedMode managed;
     /** Our own counter: it continues across restarts and changes exactly once per server tick. */
     private volatile int tick;
+
+    String matchId() {
+        return matchId;
+    }
+
+    DragonReferee dragons() {
+        return dragons;
+    }
 
     @Override
     public void onEnable() {
@@ -56,7 +66,20 @@ public final class RefereePlugin extends JavaPlugin implements Listener {
         logDir = Path.of(getConfig().getString("log_dir", "arena-logs"));
         Files.createDirectories(logDir);
 
-        log = new EventLog(logDir.resolve(matchId + ".jsonl"), matchId, this::onLogFailure);
+        if (getConfig().getBoolean("redis.enabled", false)) {
+            redis = new RedisStreamSink(
+                    getConfig().getString("redis.host", "127.0.0.1"),
+                    getConfig().getInt("redis.port", 6379),
+                    getConfig().getString("redis.password", ""),
+                    "arena:events:" + matchId,
+                    getLogger());
+        }
+
+        log = new EventLog(
+                logDir.resolve(matchId + ".jsonl"),
+                matchId,
+                this::onLogFailure,
+                redis != null ? redis::publish : null);
         EventLog.Resume resume = log.resume();
         tick = resume.lastTick() + 1;
 
@@ -80,15 +103,25 @@ public final class RefereePlugin extends JavaPlugin implements Listener {
         }
         telemetry.start();
         FriendsMode.installIfConfigured(this);
+        managed = ManagedMode.installIfConfigured(this);
         getLogger().info("Match " + matchId + ", " + agents.size() + " agents, log in " + logDir.toAbsolutePath());
     }
 
     @Override
     public void onDisable() {
-        if (log == null) {
-            return;
+        if (managed != null) {
+            try {
+                managed.close();
+            } catch (Exception e) {
+                getLogger().log(Level.WARNING, "Control server did not close cleanly", e);
+            } finally {
+                managed = null;
+            }
         }
         try {
+            if (log == null) {
+                return;
+            }
             if (telemetry != null) {
                 telemetry.stop();
             }
@@ -101,6 +134,11 @@ public final class RefereePlugin extends JavaPlugin implements Listener {
             getLogger().info("Log closed: " + count + " events, final hash " + hash);
         } catch (Exception e) {
             getLogger().log(Level.SEVERE, "Event log did not close cleanly", e);
+        } finally {
+            if (redis != null) {
+                redis.close();
+                redis = null;
+            }
         }
     }
 

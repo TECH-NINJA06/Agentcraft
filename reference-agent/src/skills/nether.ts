@@ -147,7 +147,50 @@ async function toPortal (a: Agent): Promise<boolean> {
     if (!(e instanceof SkillError)) throw e
     a.check()
   }
+  if (a.find(['nether_portal'], 32, 1).length > 0) return true
+  // A ghast may have blown out the portal fire; relight the obsidian frame if we have flint and steel.
+  if (a.has('flint_and_steel')) {
+    const base = a.find(['obsidian'], 16, 16, b => a.isAir(b.position.offset(0, 1, 0)))[0]
+    if (base) {
+      await a.approach(base, 20000).catch(() => {})
+      await a.hold('flint_and_steel')
+      await a.use(base).catch(() => {})
+      await sleep(700)
+    }
+  }
   return a.find(['nether_portal'], 32, 1).length > 0
+}
+
+export async function findFortress (a: Agent): Promise<void> {
+  if (a.dim !== 'the_nether') throw new SkillError('not in the nether')
+  const visited = new Set<string>()
+  const cell = (p: Vec3): string => `${Math.floor(p.x / 24)},${Math.floor(p.z / 24)}`
+  const blazeSpawner = (): Vec3 | undefined =>
+    a.find(['spawner'], 176, 6, b => near(a, b.position, 'nether_bricks', 3))[0]
+
+  for (let i = 0; i < 40; i++) {
+    a.check()
+    const spawner = blazeSpawner()
+    if (spawner) {
+      a.memory.remember('spawner', a.dim, spawner)
+      a.log(`blaze spawner at ${spawner}`)
+      return
+    }
+    visited.add(cell(a.pos))
+    const bricks = a.find(['nether_bricks'], 176, 200).find(p => !visited.has(cell(p)))
+    if (bricks) {
+      visited.add(cell(bricks))
+      a.memory.remember('fortress', a.dim, bricks)
+      a.log(`sweeping fortress at ${bricks}`)
+      await a.travel(bricks.x, bricks.z, { near: 12, ms: 180000, y: bricks.y, stopIf: () => !!blazeSpawner() }).catch(e => {
+        if (!(e instanceof SkillError)) throw e
+        a.check()
+      })
+      continue
+    }
+    await a.explore(96)
+  }
+  throw new SkillError('no fortress found')
 }
 
 export async function enterNether (a: Agent): Promise<void> {
@@ -163,34 +206,6 @@ export async function leaveNether (a: Agent): Promise<void> {
     await buildPortal(a)
   }
   await passThrough(a)
-}
-
-/** Looks for a blaze spawner. Chunks the server has sent reach about 160 blocks, through walls. */
-export async function findFortress (a: Agent): Promise<void> {
-  if (a.dim !== 'the_nether') throw new SkillError('not in the nether')
-  for (let i = 0; i < 40; i++) {
-    a.check()
-    // Fortress spawners stand on nether brick. Bastions have spawners too, but for magma cubes.
-    const spawner = a.find(['spawner'], 176, 6, b => near(a, b.position, 'nether_bricks', 3))[0]
-    if (spawner) {
-      a.memory.remember('spawner', a.dim, spawner)
-      a.log(`blaze spawner at ${spawner}`)
-      return
-    }
-    const bricks = a.find(['nether_bricks'], 176, 200).sort((x, y) => y.distanceTo(a.pos) - x.distanceTo(a.pos))[0]
-    if (bricks) {
-      a.memory.remember('fortress', a.dim, bricks)
-      a.log(`fortress in sight at ${bricks}`)
-      await a.travel(bricks.x, bricks.z, { near: 14, ms: 240000, y: bricks.y, stopIf: () => i % 2 === 1 && a.find(['spawner'], 176, 1).length > 0 }).catch(e => {
-        if (!(e instanceof SkillError)) throw e
-        a.check()
-      })
-      a.memory.data.headings[a.dim] = Math.atan2(bricks.z - a.pos.z, bricks.x - a.pos.x) + (Math.random() - 0.5)
-      continue
-    }
-    await a.explore(96)
-  }
-  throw new SkillError('no fortress found')
 }
 
 function near (a: Agent, p: Vec3, name: string, r: number): boolean {

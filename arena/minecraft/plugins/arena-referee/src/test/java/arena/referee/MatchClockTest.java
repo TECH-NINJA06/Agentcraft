@@ -40,6 +40,20 @@ class MatchClockTest {
         assertTrue(c.advance(1));
     }
 
+    @Test void countdownDoesNotCountButPodiumRemainsPlaying() {
+        MatchClock c = new MatchClock(500);
+        c.startCountdown();
+        assertFalse(c.isPlaying());
+        assertFalse(c.advance(500));
+        assertEquals(0, c.elapsedMs());
+
+        c.start();
+        c.enterPodium();
+        assertTrue(c.isPlaying());
+        c.advance(500);
+        assertTrue(c.timeUp());
+    }
+
     @Test void picksUpFromTheLogAfterARestart() throws Exception {
         Path file = dir.resolve("m.jsonl");
         EventLog log = new EventLog(file, "m_test", t -> fail(t));

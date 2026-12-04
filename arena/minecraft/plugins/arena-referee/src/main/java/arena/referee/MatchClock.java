@@ -18,7 +18,7 @@ import java.util.Set;
  */
 final class MatchClock {
 
-    enum Phase { LOBBY, LIVE, ENDED }
+    enum Phase { LOBBY, COUNTDOWN, LIVE, PODIUM, ENDED }
 
     /** How often the playing time is logged, and so the most that a crash can lose. */
     static final long LOG_EVERY_MS = 60_000;
@@ -61,6 +61,10 @@ final class MatchClock {
         return phase;
     }
 
+    boolean isPlaying() {
+        return phase == Phase.LIVE || phase == Phase.PODIUM;
+    }
+
     long elapsedMs() {
         return elapsedMs;
     }
@@ -69,13 +73,21 @@ final class MatchClock {
         phase = Phase.LIVE;
     }
 
+    void startCountdown() {
+        phase = Phase.COUNTDOWN;
+    }
+
+    void enterPodium() {
+        phase = Phase.PODIUM;
+    }
+
     void end() {
         phase = Phase.ENDED;
     }
 
     /** Adds playing time. Returns true when it is time to log it again. */
     boolean advance(long ms) {
-        if (phase != Phase.LIVE) {
+        if (!isPlaying()) {
             return false;
         }
         elapsedMs += ms;
@@ -87,7 +99,7 @@ final class MatchClock {
     }
 
     boolean timeUp() {
-        return phase == Phase.LIVE && elapsedMs >= limitMs;
+        return isPlaying() && elapsedMs >= limitMs;
     }
 
     /** True the first time an agent reaches a milestone. */

@@ -1,10 +1,10 @@
 """Rank a match from its event log.
 
-    python score.py m_xxx.jsonl [--out results.json]
+    python score.py m_xxx.jsonl [--out results.json] [--tie-break dragon_damage]
 
 Reads nothing but the log, so anyone who has it can recompute the result. Verified dragon kills come
 first, in kill order; everyone else is ranked by the highest ladder milestone, then by the earliest tick
-reaching it. An equal tick shares the rank. Standard library only.
+reaching it. An equal tick shares the rank unless a tie-break rule is configured. Standard library only.
 """
 
 import argparse
@@ -13,7 +13,10 @@ import os
 import sys
 import tempfile
 
-import verify_log
+try:
+    import verify_log
+except ImportError:
+    from arena.scoring import verify_log
 
 # Lowest to highest. A verified dragon kill outranks all of them.
 LADDER = [
@@ -37,6 +40,7 @@ LABELS = {
     "entered_end": "entered End",
 }
 TICKS_PER_SECOND = 20
+SEASON_POINTS = [25, 18, 15, 12, 10, 8, 6, 4, 2, 1]
 
 
 class Agent:
@@ -49,6 +53,10 @@ class Agent:
         self.deaths = 0
         self.dragon_damage = 0.0
         self.seconds_online = 0
+        self.blocks_placed = 0
+        self.blocks_broken = 0
+        self.mobs_killed = 0
+        self.agents_killed = 0
 
     @property
     def best(self):
@@ -68,7 +76,7 @@ class Agent:
         return 2, 0, 0
 
 
-def score(events):
+def score(events, tie_break=None):
     """Return the results of a match as a JSON-ready dict. `events` are the log's events, in order."""
     agents, disputes = {}, []
     match_id = mode = start = end = None
@@ -83,7 +91,14 @@ def score(events):
             mode = data.get("mode")
             for a in data.get("agents", []):
                 agent(a)
+        elif kind == "match.whitelist":
+            if mode is None:
+                mode = "managed"
+            for a in data.get("agents", []):
+                agent(a)
         elif kind == "match.phase":
+            if mode is None:
+                mode = "managed"
             if data["phase"] == "LIVE" and start is None:
                 start = e
             elif data["phase"] == "ENDED" and end is None:
@@ -94,7 +109,7 @@ def score(events):
             a.name = data.get("name", a.name)
 
         # Only what happens while the match is live counts. A log without phases counts as a whole.
-        phased = mode == "friends"
+        phased = mode in ("friends", "managed")
         if who is None and kind != "dragon.lethal_hit":
             continue
         if phased and (start is None or (end is not None and e["seq"] > end["seq"])):
@@ -105,6 +120,14 @@ def score(events):
             agent(who).deaths += 1
         elif kind == "agent.telemetry":
             agent(who).seconds_online += 1
+        elif kind == "world.block":
+            agent(who).blocks_placed += int(data.get("placed") or 0)
+            agent(who).blocks_broken += int(data.get("broken") or 0)
+        elif kind == "entity.kill":
+            if data.get("victim") in agents:
+                agent(who).agents_killed += 1
+            else:
+                agent(who).mobs_killed += 1
         elif kind == "entity.damage" and data.get("target") == "ender_dragon":
             agent(who).dragon_damage += min(data["amount"] or 0, data["health_before"] or 0)
         elif kind == "dragon.lethal_hit":
@@ -114,19 +137,26 @@ def score(events):
             else:
                 disputes.append({"kill_tick": data["kill_tick"], "reason": data["reason"], "leading_candidate": who, "seq": e["seq"]})
 
+    def rank_key(a):
+        if tie_break == "dragon_damage":
+            return (a.key, -round(a.dragon_damage, 4))
+        return (a.key,)
+
     start_tick = start["tick"] if start else 0
+    total_dragon_damage = sum(a.dragon_damage for a in agents.values())
     ranked, rank, previous = [], 0, None
     played = [a for a in agents.values() if a.joined]
-    for i, a in enumerate(sorted(played, key=lambda a: (a.key, a.id)), 1):
-        if a.key != previous:
-            rank, previous = i, a.key
-        ranked.append(row(a, rank, start_tick))
-    ranked += [row(a, None, start_tick) for a in sorted(agents.values(), key=lambda a: a.id) if not a.joined]
+    for i, a in enumerate(sorted(played, key=lambda a: (rank_key(a), a.id)), 1):
+        rk = rank_key(a)
+        if rk != previous:
+            rank, previous = i, rk
+        ranked.append(row(a, rank, start_tick, total_dragon_damage))
+    ranked += [row(a, None, start_tick, total_dragon_damage) for a in sorted(agents.values(), key=lambda a: a.id) if not a.joined]
 
     return {
         "match_id": match_id,
         "mode": mode or "public",
-        "status": "disputed" if disputes else "final" if end or mode != "friends" else "incomplete",
+        "status": "disputed" if disputes else "final" if end or (mode or "public") == "public" else "incomplete",
         "ended_by": end["data"]["reason"] if end else None,
         "start_tick": start["tick"] if start else None,
         "end_tick": end["tick"] if end else None,
@@ -135,8 +165,10 @@ def score(events):
     }
 
 
-def row(a, rank, start_tick):
+def row(a, rank, start_tick, total_dragon_damage=0.0):
     best = a.best
+    share = round(a.dragon_damage / total_dragon_damage, 4) if total_dragon_damage > 0 else 0.0
+    points = SEASON_POINTS[rank - 1] if rank is not None and 1 <= rank <= len(SEASON_POINTS) else 0
     return {
         "rank": rank,
         "agent_id": a.id,
@@ -149,7 +181,13 @@ def row(a, rank, start_tick):
         "seconds_to_best": None if a.key[0] == 2 else (a.kill_tick if a.kill_tick is not None else best[1]) / TICKS_PER_SECOND - start_tick / TICKS_PER_SECOND,
         "deaths": a.deaths,
         "dragon_damage": round(a.dragon_damage, 2),
+        "dragon_damage_share": share,
+        "season_points": points,
         "seconds_online": a.seconds_online,
+        "blocks_placed": a.blocks_placed,
+        "blocks_broken": a.blocks_broken,
+        "mobs_killed": a.mobs_killed,
+        "agents_killed": a.agents_killed,
     }
 
 
@@ -205,9 +243,10 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description="Rank a match from its event log.")
     parser.add_argument("log")
     parser.add_argument("--out", help="write the results as JSON")
+    parser.add_argument("--tie-break", choices=["dragon_damage"], default=None)
     args = parser.parse_args(argv)
     events, info = load(args.log)
-    results = {**score(events), "log": info}
+    results = {**score(events, tie_break=args.tie_break), "log": info}
     if not info["verified"]:
         results["status"] = "unverified"
     print(table(results))

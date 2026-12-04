@@ -154,8 +154,9 @@ export async function smelt (a: Agent): Promise<void> {
     if (!a.has('furnace')) await craft(a, 'furnace', 1)
     at = await a.putNearby('furnace')
   }
-  // Ten seconds an item is a long time to stand still. Shut the door first.
-  if (a.count(...inputs) >= 4 && a.count(...SCAFFOLD) >= 12 && a.reachable(at, 2.5)) await a.enclose()
+  const base = a.pos.floored()
+  const adjacent = Math.abs(at.x - base.x) + Math.abs(at.z - base.z) === 1 && Math.abs(at.y - base.y) <= 1
+  if (a.count(...inputs) >= 4 && a.count(...SCAFFOLD) >= 12 && adjacent) await a.enclose()
   try {
     for (const input of inputs) {
       for (let tries = 0; a.has(input); tries++) {

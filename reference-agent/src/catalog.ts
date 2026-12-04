@@ -41,6 +41,37 @@ async function recoverItems (a: Agent): Promise<void> {
   await a.wearBest()
 }
 
+function missingCraftInput (a: Agent, item: string, need: number): string | null {
+  const r = RECIPES[item]
+  if (!r) return `cannot craft ${item}`
+  const batches = Math.ceil(need / (r.makes ?? 1))
+  for (const [part, count] of Object.entries(r.needs)) {
+    const req = count * batches
+    if (part === 'planks') {
+      if (a.dim !== 'overworld') {
+        const planks = Math.max(...LOGS.map(l => a.count(l) * 4 + a.count(l.replace('_log', '_planks'))))
+        if (planks < req) return `needs ${req} planks in ${a.dim}`
+      }
+      continue
+    }
+    if (part === 'stone') {
+      const have = a.count('cobblestone', 'cobbled_deepslate', 'blackstone')
+      if (have < req) return `needs ${req} cobblestone, has ${have}`
+      continue
+    }
+    if (RECIPES[part]) {
+      const short = req - a.count(part)
+      if (short > 0) {
+        const sub = missingCraftInput(a, part, short)
+        if (sub) return sub
+      }
+      continue
+    }
+    if (a.count(part) < req) return `needs ${req} ${part}, has ${a.count(part)}`
+  }
+  return null
+}
+
 export const SKILLS: Record<string, Skill> = {
   gather_wood: {
     about: 'cut n logs', max: 16, minutes: 18, blocked: daylight,
@@ -54,13 +85,7 @@ export const SKILLS: Record<string, Skill> = {
   },
   craft: {
     about: 'craft an item, making its parts first', items: Object.keys(RECIPES), max: 14, minutes: 18,
-    blocked: (a, s) => {
-      for (const [part, n] of Object.entries(RECIPES[s.item!]?.needs ?? {})) {
-        if (!RECIPES[part] && part !== 'planks' && part !== 'stone' && a.count(part) < n) return `needs ${n} ${part}, has ${a.count(part)}`
-        if (part === 'stone' && a.count('cobblestone', 'cobbled_deepslate') < n) return `needs ${n} cobblestone`
-      }
-      return null
-    },
+    blocked: (a, s) => missingCraftInput(a, s.item!, Math.max(1, (s.n ?? 1) - a.count(s.item!))),
     done: (a, s) => a.count(s.item!) >= (s.n ?? 1),
     run: (a, s) => craft(a, s.item!, s.n ?? 1)
   },
@@ -121,8 +146,13 @@ export const SKILLS: Record<string, Skill> = {
   },
   hunt_endermen: {
     about: 'kill endermen until pearls and eyes together are n', max: 18, minutes: 60,
-    blocked: a => a.item('diamond_sword', 'iron_sword', 'stone_sword') ? null : 'needs a sword',
-    done: (a, s) => a.count('ender_pearl') + a.count('ender_eye') >= (s.n ?? 14), run: (a, s) => nether.huntEndermen(a, s.n ?? 14)
+    blocked: a => !a.item('diamond_sword', 'iron_sword', 'stone_sword')
+      ? 'needs a sword'
+      : a.dim === 'the_nether' && !a.find(['warped_nylium'], 120, 1).length
+        ? 'no warped forest nearby in the nether'
+        : null,
+    done: (a, s) => a.count('ender_pearl') + a.count('ender_eye') >= (s.n ?? 14),
+    run: (a, s) => nether.huntEndermen(a, s.n ?? 14)
   },
   find_stronghold: {
     about: 'throw eyes of ender and follow them to the stronghold', minutes: 75,
