@@ -25,12 +25,18 @@ export function AdminConsole() {
 
   const [tournaments, setTournaments] = useState<TournamentSummary[]>([]);
   const [matches, setMatches] = useState<MatchSummary[]>([]);
-  const [roster, setRoster] = useState<AdminRosterResponse>({ teams: [], agents: [] });
+  const [roster, setRoster] = useState<AdminRosterResponse>({
+    teams: [],
+    agents: [],
+  });
   const [jobs, setJobs] = useState<AdminJob[]>([]);
   const [disputes, setDisputes] = useState<AdminDispute[]>([]);
   const [audit, setAudit] = useState<AdminAuditEntry[]>([]);
   const [loading, setLoading] = useState(true);
-  const [banner, setBanner] = useState<{ kind: "ok" | "err"; text: string } | null>(null);
+  const [banner, setBanner] = useState<{
+    kind: "ok" | "err";
+    text: string;
+  } | null>(null);
 
   // Create tournament form
   const [tourName, setTourName] = useState("");
@@ -52,6 +58,7 @@ export function AdminConsole() {
   const [logMatchId, setLogMatchId] = useState<string | null>(null);
   const [logs, setLogs] = useState<AdminLogsResponse | null>(null);
   const [logsLoading, setLogsLoading] = useState(false);
+  const [logAgentId, setLogAgentId] = useState<string>("");
 
   // Dispute rulings by ID
   const [rulings, setRulings] = useState<Record<number, string>>({});
@@ -78,22 +85,32 @@ export function AdminConsole() {
       setUnauthorized(false);
       return data;
     },
-    [tokenOverride]
+    [tokenOverride],
   );
 
   const loadAll = useCallback(
     async (explicitToken?: string) => {
       setLoading(true);
       try {
-        const [tourRes, matchRes, rosterData, jobsData, disputesData, auditData] =
-          await Promise.all([
-            fetch(`${API_URL}/v1/tournaments`).then((r) => (r.ok ? r.json() : { tournaments: [] })),
-            fetch(`${API_URL}/v1/matches?limit=50`).then((r) => (r.ok ? r.json() : { matches: [] })),
-            adminFetch("roster", undefined, explicitToken),
-            adminFetch("jobs", undefined, explicitToken),
-            adminFetch("disputes", undefined, explicitToken),
-            adminFetch("audit?limit=50", undefined, explicitToken),
-          ]);
+        const [
+          tourRes,
+          matchRes,
+          rosterData,
+          jobsData,
+          disputesData,
+          auditData,
+        ] = await Promise.all([
+          fetch(`${API_URL}/v1/tournaments`).then((r) =>
+            r.ok ? r.json() : { tournaments: [] },
+          ),
+          fetch(`${API_URL}/v1/matches?limit=50`).then((r) =>
+            r.ok ? r.json() : { matches: [] },
+          ),
+          adminFetch("roster", undefined, explicitToken),
+          adminFetch("jobs", undefined, explicitToken),
+          adminFetch("disputes", undefined, explicitToken),
+          adminFetch("audit?limit=50", undefined, explicitToken),
+        ]);
 
         const tList: TournamentSummary[] = tourRes.tournaments ?? [];
         setTournaments(tList);
@@ -113,7 +130,7 @@ export function AdminConsole() {
         setLoading(false);
       }
     },
-    [adminFetch, unauthorized]
+    [adminFetch, unauthorized],
   );
 
   useEffect(() => {
@@ -129,21 +146,29 @@ export function AdminConsole() {
   }, [jobs]);
 
   const activeJobsCount = useMemo(
-    () => jobs.filter((j) => !j.done && ["starting", "running", "stopping"].includes(j.status)).length,
-    [jobs]
+    () =>
+      jobs.filter(
+        (j) =>
+          !j.done && ["starting", "running", "stopping"].includes(j.status),
+      ).length,
+    [jobs],
   );
 
   const openDisputesCount = useMemo(
     () => disputes.filter((d) => d.status.toLowerCase() === "open").length,
-    [disputes]
+    [disputes],
   );
 
   const loadLogs = useCallback(
-    async (matchId: string) => {
+    async (matchId: string, agentId: string = "") => {
       setLogMatchId(matchId);
+      setLogAgentId(agentId);
       setLogsLoading(true);
       try {
-        const data: AdminLogsResponse = await adminFetch(`matches/${matchId}/logs?lines=100`);
+        const path = agentId
+          ? `matches/${matchId}/agents/${agentId}/logs?lines=100`
+          : `matches/${matchId}/logs?lines=100`;
+        const data: AdminLogsResponse = await adminFetch(path);
         setLogs(data);
       } catch (err) {
         flash("err", err instanceof Error ? err.message : String(err));
@@ -151,7 +176,7 @@ export function AdminConsole() {
         setLogsLoading(false);
       }
     },
-    [adminFetch]
+    [adminFetch],
   );
 
   // Poll jobs & open log tail every 4s while any job is active
@@ -197,7 +222,10 @@ export function AdminConsole() {
       setTourName("");
       setTourSeed("");
       setMatchTourId(data.id);
-      flash("ok", `Created tournament ${data.id} (seed hash ${String(data.seed_hash).slice(0, 12)}…).`);
+      flash(
+        "ok",
+        `Created tournament ${data.id} (seed hash ${String(data.seed_hash).slice(0, 12)}…).`,
+      );
       await loadAll();
     } catch (err) {
       flash("err", err instanceof Error ? err.message : String(err));
@@ -206,7 +234,7 @@ export function AdminConsole() {
 
   const toggleAgent = (id: string) => {
     setSelectedAgents((prev) =>
-      prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]
+      prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id],
     );
   };
 
@@ -222,7 +250,10 @@ export function AdminConsole() {
         }),
       });
       setSelectedAgents([]);
-      flash("ok", `Scheduled match ${data.match_id} with ${selectedAgents.length} agents.`);
+      flash(
+        "ok",
+        `Scheduled match ${data.match_id} with ${selectedAgents.length} agents.`,
+      );
       await loadAll();
     } catch (err) {
       flash("err", err instanceof Error ? err.message : String(err));
@@ -271,8 +302,12 @@ export function AdminConsole() {
     }
   };
 
-  const handleResolveDispute = async (disputeId: number, status: "resolved" | "dismissed") => {
-    const resolution = (rulings[disputeId] ?? "").trim() || `${status} by admin`;
+  const handleResolveDispute = async (
+    disputeId: number,
+    status: "resolved" | "dismissed",
+  ) => {
+    const resolution =
+      (rulings[disputeId] ?? "").trim() || `${status} by admin`;
     try {
       const data = await adminFetch(`disputes/${disputeId}/resolve`, {
         method: "POST",
@@ -284,7 +319,7 @@ export function AdminConsole() {
       });
       flash(
         "ok",
-        `Dispute #${disputeId} marked ${status} (remaining open on ${data.match_id}: ${data.remaining_open_disputes}).`
+        `Dispute #${disputeId} marked ${status} (remaining open on ${data.match_id}: ${data.remaining_open_disputes}).`,
       );
       await loadAll();
     } catch (err) {
@@ -299,10 +334,13 @@ export function AdminConsole() {
           <Link href="/" className="text-xs text-zinc-400 hover:text-zinc-200">
             ← Arena Overview
           </Link>
-          <h1 className="mt-2 text-2xl font-bold tracking-tight">Admin Ops Console</h1>
+          <h1 className="mt-2 text-2xl font-bold tracking-tight">
+            Admin Ops Console
+          </h1>
           <p className="mt-1 text-sm text-zinc-400">
-            Enter the server&apos;s <code className="text-zinc-300">ARENA_ADMIN_TOKEN</code> (or set it in{" "}
-            <code className="text-zinc-300">web/.env.local</code>).
+            Enter the server&apos;s{" "}
+            <code className="text-zinc-300">ARENA_ADMIN_TOKEN</code> (or set it
+            in <code className="text-zinc-300">web/.env.local</code>).
           </p>
         </header>
 
@@ -311,7 +349,9 @@ export function AdminConsole() {
           className="space-y-4 rounded-xl border border-zinc-800 bg-zinc-950 p-5"
         >
           <div>
-            <label className="mb-1 block text-xs text-zinc-400">Admin Token</label>
+            <label className="mb-1 block text-xs text-zinc-400">
+              Admin Token
+            </label>
             <input
               type="password"
               value={tokenInput}
@@ -347,7 +387,9 @@ export function AdminConsole() {
             </Link>
           </div>
           <div className="mt-1 flex items-center gap-3">
-            <h1 className="text-2xl font-bold tracking-tight">Admin Ops Console</h1>
+            <h1 className="text-2xl font-bold tracking-tight">
+              Admin Ops Console
+            </h1>
             {activeJobsCount > 0 && (
               <span className="rounded-full border border-emerald-500/40 bg-emerald-500/15 px-2.5 py-0.5 font-mono text-xs text-emerald-300">
                 {activeJobsCount} live runner{activeJobsCount > 1 ? "s" : ""}
@@ -374,7 +416,10 @@ export function AdminConsole() {
           }`}
         >
           <span>{banner.text}</span>
-          <button onClick={() => setBanner(null)} className="ml-4 opacity-70 hover:opacity-100">
+          <button
+            onClick={() => setBanner(null)}
+            className="ml-4 opacity-70 hover:opacity-100"
+          >
             ✕
           </button>
         </div>
@@ -415,7 +460,9 @@ export function AdminConsole() {
               </h2>
               <form onSubmit={handleCreateMatch} className="space-y-3 text-xs">
                 <div>
-                  <label className="mb-1 block text-[11px] text-zinc-400">Tournament</label>
+                  <label className="mb-1 block text-[11px] text-zinc-400">
+                    Tournament
+                  </label>
                   <select
                     value={matchTourId}
                     onChange={(e) => setMatchTourId(e.target.value)}
@@ -442,12 +489,14 @@ export function AdminConsole() {
                         setSelectedAgents(
                           selectedAgents.length === roster.agents.length
                             ? []
-                            : roster.agents.map((a) => a.id)
+                            : roster.agents.map((a) => a.id),
                         )
                       }
                       className="text-emerald-400 hover:underline"
                     >
-                      {selectedAgents.length === roster.agents.length ? "Clear" : "Select all"}
+                      {selectedAgents.length === roster.agents.length
+                        ? "Clear"
+                        : "Select all"}
                     </button>
                   </div>
                   <div className="max-h-52 space-y-1 overflow-y-auto rounded-lg border border-zinc-800 bg-zinc-900/50 p-2">
@@ -457,7 +506,9 @@ export function AdminConsole() {
                         <label
                           key={a.id}
                           className={`flex cursor-pointer items-center justify-between rounded px-2 py-1.5 transition ${
-                            checked ? "bg-emerald-600/20 text-emerald-200" : "hover:bg-zinc-900"
+                            checked
+                              ? "bg-emerald-600/20 text-emerald-200"
+                              : "hover:bg-zinc-900"
                           }`}
                         >
                           <div className="flex items-center gap-2">
@@ -468,7 +519,9 @@ export function AdminConsole() {
                               className="accent-emerald-500"
                             />
                             <span className="font-medium">{a.name}</span>
-                            <span className="text-[10px] text-zinc-500">{a.team_name}</span>
+                            <span className="text-[10px] text-zinc-500">
+                              {a.team_name}
+                            </span>
                           </div>
                           <span className="font-mono text-[10px] uppercase text-zinc-400">
                             {a.division}
@@ -527,7 +580,9 @@ export function AdminConsole() {
                   />
                 </div>
                 <div>
-                  <label className="mb-1 block text-[11px] text-zinc-400">Difficulty</label>
+                  <label className="mb-1 block text-[11px] text-zinc-400">
+                    Difficulty
+                  </label>
                   <select
                     value={difficulty}
                     onChange={(e) => setDifficulty(e.target.value)}
@@ -546,13 +601,17 @@ export function AdminConsole() {
                       onChange={(e) => setOnlineMode(e.target.checked)}
                       className="accent-emerald-500"
                     />
-                    <span>Mojang online-mode=true (requires real accounts)</span>
+                    <span>
+                      Mojang online-mode=true (requires real accounts)
+                    </span>
                   </label>
                 </div>
               </div>
               <p className="mt-3 text-[11px] text-zinc-500">
-                Ports are auto-allocated starting at <code className="text-zinc-300">25600</code> and
-                published to Redis so competitors see live credentials in <code className="text-zinc-300">/portal</code>.
+                Ports are auto-allocated starting at{" "}
+                <code className="text-zinc-300">25600</code> and published to
+                Redis so competitors see live credentials in{" "}
+                <code className="text-zinc-300">/portal</code>.
               </p>
             </section>
           </div>
@@ -577,15 +636,21 @@ export function AdminConsole() {
                 {matches.map((m) => {
                   const job = jobByMatch.get(m.id);
                   const isRunning = Boolean(
-                    job && !job.done && ["starting", "running", "stopping"].includes(job.status)
+                    job &&
+                    !job.done &&
+                    ["starting", "running", "stopping"].includes(job.status),
                   );
-                  const canLaunch = !isRunning && ["REGISTERED", "VERIFIED"].includes(m.state);
+                  const canLaunch =
+                    !isRunning && ["REGISTERED", "VERIFIED"].includes(m.state);
                   const canPublish = m.state === "ENDED";
 
                   return (
                     <tr key={m.id}>
                       <td className="py-2.5 pr-3 font-mono font-semibold">
-                        <Link href={`/matches/${m.id}`} className="text-zinc-100 hover:text-emerald-400">
+                        <Link
+                          href={`/matches/${m.id}`}
+                          className="text-zinc-100 hover:text-emerald-400"
+                        >
                           {m.id}
                         </Link>
                       </td>
@@ -599,7 +664,11 @@ export function AdminConsole() {
                       </td>
                       <td className="py-2.5 pr-3 font-mono text-[11px]">
                         {job ? (
-                          <span className={isRunning ? "text-emerald-300" : "text-zinc-400"}>
+                          <span
+                            className={
+                              isRunning ? "text-emerald-300" : "text-zinc-400"
+                            }
+                          >
                             {job.status} :{job.mc_port}
                             {job.error ? ` (${job.error.slice(0, 40)})` : ""}
                           </span>
@@ -672,6 +741,18 @@ export function AdminConsole() {
                   >
                     {logsLoading ? "Loading..." : "Refresh tail"}
                   </button>
+                  <select
+                    value={logAgentId}
+                    onChange={(e) => loadLogs(logMatchId, e.target.value)}
+                    className="rounded border border-zinc-700 bg-zinc-900 px-2 py-0.5 font-mono text-[11px] text-zinc-200"
+                  >
+                    <option value="">server.log (Paper)</option>
+                    {roster.agents.map((a) => (
+                      <option key={a.id} value={a.id}>
+                        agent: {a.name} ({a.id})
+                      </option>
+                    ))}
+                  </select>
                   <button
                     onClick={() => {
                       setLogMatchId(null);
@@ -700,9 +781,14 @@ export function AdminConsole() {
             <h2 className="mb-3 text-sm font-semibold uppercase tracking-wider text-zinc-300">
               Create Tournament
             </h2>
-            <form onSubmit={handleCreateTournament} className="space-y-3 text-xs">
+            <form
+              onSubmit={handleCreateTournament}
+              className="space-y-3 text-xs"
+            >
               <div>
-                <label className="mb-1 block text-[11px] text-zinc-400">Tournament Name</label>
+                <label className="mb-1 block text-[11px] text-zinc-400">
+                  Tournament Name
+                </label>
                 <input
                   type="text"
                   value={tourName}
@@ -714,7 +800,9 @@ export function AdminConsole() {
               </div>
               <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <label className="mb-1 block text-[11px] text-zinc-400">MC Version</label>
+                  <label className="mb-1 block text-[11px] text-zinc-400">
+                    MC Version
+                  </label>
                   <input
                     type="text"
                     value={tourVersion}
@@ -724,7 +812,9 @@ export function AdminConsole() {
                   />
                 </div>
                 <div>
-                  <label className="mb-1 block text-[11px] text-zinc-400">Max Hours</label>
+                  <label className="mb-1 block text-[11px] text-zinc-400">
+                    Max Hours
+                  </label>
                   <input
                     type="number"
                     min={1}
@@ -740,7 +830,9 @@ export function AdminConsole() {
                   <span>World Seed (hashed with SHA-256)</span>
                   <button
                     type="button"
-                    onClick={() => setTourSeed(`seed-${crypto.randomUUID().slice(0, 12)}`)}
+                    onClick={() =>
+                      setTourSeed(`seed-${crypto.randomUUID().slice(0, 12)}`)
+                    }
                     className="text-emerald-400 hover:underline"
                   >
                     Generate random
@@ -775,7 +867,9 @@ export function AdminConsole() {
                   className="rounded-lg border border-zinc-800/80 bg-zinc-900/50 p-3"
                 >
                   <div className="flex items-center justify-between">
-                    <span className="font-semibold text-zinc-100">{t.name}</span>
+                    <span className="font-semibold text-zinc-100">
+                      {t.name}
+                    </span>
                     <span className="font-mono text-[11px] text-emerald-300">
                       {t.id} · MC {t.version}
                     </span>
@@ -812,14 +906,18 @@ export function AdminConsole() {
               >
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex items-center gap-2 font-mono">
-                    <span className="font-bold text-zinc-100">Dispute #{d.id}</span>
+                    <span className="font-bold text-zinc-100">
+                      Dispute #{d.id}
+                    </span>
                     <Link
                       href={`/matches/${d.match_id}`}
                       className="text-emerald-400 hover:underline"
                     >
                       {d.match_id}
                     </Link>
-                    <span className="text-zinc-500">by {d.opened_by ?? "system"}</span>
+                    <span className="text-zinc-500">
+                      by {d.opened_by ?? "system"}
+                    </span>
                   </div>
                   <span
                     className={`rounded px-2 py-0.5 text-[10px] font-semibold uppercase ${
@@ -840,7 +938,10 @@ export function AdminConsole() {
                       type="text"
                       value={rulings[d.id] ?? ""}
                       onChange={(e) =>
-                        setRulings((prev) => ({ ...prev, [d.id]: e.target.value }))
+                        setRulings((prev) => ({
+                          ...prev,
+                          [d.id]: e.target.value,
+                        }))
                       }
                       placeholder="Ruling note (logged to disputes.resolution)"
                       className="flex-1 rounded-lg border border-zinc-800 bg-zinc-900 px-3 py-1.5 text-xs text-zinc-100"
@@ -868,7 +969,9 @@ export function AdminConsole() {
               </div>
             );
           })}
-          {disputes.length === 0 && <p className="text-xs text-zinc-500">No disputes filed.</p>}
+          {disputes.length === 0 && (
+            <p className="text-xs text-zinc-500">No disputes filed.</p>
+          )}
         </section>
       )}
 
@@ -892,7 +995,9 @@ export function AdminConsole() {
               {audit.map((a) => (
                 <tr key={a.id}>
                   <td className="py-2 pr-3 text-zinc-500">#{a.id}</td>
-                  <td className="py-2 pr-3 text-zinc-400">{a.ts ?? a.created_at ?? "—"}</td>
+                  <td className="py-2 pr-3 text-zinc-400">
+                    {a.ts ?? a.created_at ?? "—"}
+                  </td>
                   <td className="py-2 pr-3 text-zinc-300">{a.actor}</td>
                   <td className="py-2 pr-3 text-emerald-300">{a.action}</td>
                   <td className="py-2 text-zinc-200">{a.target}</td>

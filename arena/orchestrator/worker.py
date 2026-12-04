@@ -5,20 +5,21 @@
 
 import argparse
 import asyncio
+from datetime import datetime, timezone
 import json
 import os
+from pathlib import Path
 import secrets
-import shutil
 import subprocess
 import time
 import zipfile
-from datetime import datetime, timezone
-from pathlib import Path
+
 from sqlalchemy import text
 
 from arena.control_client import ControlClient
 from arena.db.database import engine, ensure_match_and_partition
 from arena.ingestor.worker import run_ingestor
+from arena.runner.docker_runner import SealedRunner
 from arena.scoring import verify_log
 from arena.scoring.db_scorer import score_match_from_db
 
@@ -52,9 +53,11 @@ async def load_match_spec(match_id: str) -> dict:
         roster = (
             await conn.execute(
                 text(
-                    "SELECT a.id AS agent_id, a.name AS mc_username, a.mc_uuid, a.division "
-                    "FROM match_agents ma JOIN agents a ON ma.agent_id = a.id "
-                    "WHERE ma.match_id = :mid ORDER BY a.id ASC"
+                    "SELECT a.id AS agent_id, a.name, a.name AS mc_username, "
+                    "a.mc_uuid, a.division, a.image_ref "
+                    "FROM match_agents ma "
+                    "JOIN agents a ON ma.agent_id = a.id "
+                    "WHERE ma.match_id = :mid"
                 ),
                 {"mid": match_id},
             )
@@ -224,6 +227,7 @@ async def orchestrate(
     )
 
     ctrl = ControlClient(base_url=f"http://127.0.0.1:{control_port}", secret=hmac_secret)
+    sealed_runner: SealedRunner | None = None
     try:
         await wait_for_control(ctrl, proc)
         spawn_res = await ctrl.compute_spawns(radius=250)
@@ -238,6 +242,39 @@ async def orchestrate(
                     {"mid": match_id, "aid": s["agent_id"], "x": s["x"], "z": s["z"], "score": s["score"]},
                 )
 
+        # Spawn any sealed-division agent containers on an isolated --internal Docker network
+        sealed_agents = [a for a in spec["agents"] if a.get("division") == "sealed" and a.get("image_ref")]
+        if sealed_agents:
+            sealed_runner = SealedRunner(
+                match_id=match_id,
+                mc_port=mc_port,
+                mc_version=spec.get("version") or "1.21.11",
+            )
+            launched = await sealed_runner.launch_agents(sealed_agents)
+            attestation = {
+                "match_id": match_id,
+                "attested_at": datetime.now(timezone.utc).isoformat(),
+                "sandbox": {
+                    "network_mode": "internal_bridge",
+                    "egress_blocked": True,
+                    "read_only_rootfs": True,
+                    "cpus": sealed_runner.cpus,
+                    "memory": sealed_runner.memory,
+                    "pids_limit": sealed_runner.pids_limit,
+                },
+                "containers": launched,
+            }
+            attest_path = RUNS_DIR / match_id / "attestation.json"
+            attest_path.write_text(
+                json.dumps(attestation, sort_keys=True, indent=2) + "\n",
+                encoding="utf-8",
+            )
+            async with engine.begin() as conn:
+                for item in launched:
+                    await conn.execute(
+                        text("INSERT INTO audit_log (actor, action, target) VALUES ('orchestrator', 'sealed.attested', :target)"),
+                        {"target": f"{match_id}:{item['agent_id']}:{item['image_digest'][:24]}"},
+                    )
         # Wait until all agents join or lobby grace window expires
         expected = len(spec["agents"])
         lobby_deadline = time.monotonic() + wait_for_agents_s
@@ -275,6 +312,11 @@ async def orchestrate(
         await asyncio.wait_for(proc.wait(), timeout=90.0)
         await asyncio.wait_for(ingestor_task, timeout=30.0)
     finally:
+        if sealed_runner is not None:
+            try:
+                await sealed_runner.cleanup()
+            except Exception:
+                pass
         if proc.returncode is None:
             if proc.stdin:
                 proc.stdin.write(b"stop\n")

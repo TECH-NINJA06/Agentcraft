@@ -1,0 +1,9 @@
+{
+  "name": "agentcraft-reference-sealed",
+  "version": "1.0.0",
+  "type": "module",
+  "main": "agent.mjs",
+  "dependencies": {
+    "mineflayer": "^4.39.0"
+  }
+}

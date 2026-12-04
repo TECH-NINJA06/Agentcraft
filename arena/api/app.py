@@ -30,6 +30,8 @@ from arena.db.database import SessionLocal, engine, ensure_match_and_partition
 from arena.orchestrator.manager import launcher_manager, read_runtime_from_redis
 from arena.scoring import verify_log
 from arena.scoring.db_scorer import score_match_from_db
+from arena.proxy.tokens import mint_agent_token, revoke_match_tokens
+from arena.runner.docker_runner import tail_agent_log
 
 RUNS_DIR = Path(__file__).resolve().parents[2] / ".run" / "matches"
 
@@ -70,6 +72,12 @@ class MatchLaunchIn(BaseModel):
     mc_port: int | None = None
     control_port: int | None = None
 
+class ProxyTokenMintIn(BaseModel):
+    agent_ids: list[str] | None = None
+    budget_usd: float = 5.0
+    rpm_limit: int = 60
+    allowed_models: list[str] | None = None
+    ttl_s: int = 6 * 3600
 
 class MatchStopIn(BaseModel):
     reason: str = "admin_stop"
@@ -523,6 +531,18 @@ def _match_log_paths(match_id: str) -> tuple[Path, Path]:
     log_dir = RUNS_DIR / match_id / "server" / "arena-logs"
     return log_dir / f"{match_id}.jsonl", log_dir / f"{match_id}.final.json"
 
+def _load_match_attestation(match_id: str) -> tuple[dict | None, str | None]:
+    attest_path = RUNS_DIR / match_id / "attestation.json"
+    if not attest_path.is_file():
+        return None, None
+    try:
+        raw = attest_path.read_text(encoding="utf-8")
+        parsed = json.loads(raw)
+        canonical = json.dumps(parsed, sort_keys=True, separators=(",", ":")).encode("utf-8")
+        return parsed, hashlib.sha256(canonical).hexdigest()
+    except Exception:
+        return None, None
+
 
 @public_app.get("/v1/matches/{match_id}/replay")
 async def get_match_replay(
@@ -630,6 +650,7 @@ async def get_match_proof(match_id: str, db: AsyncSession = Depends(get_db)):
     expected_hash = db_final_hash or published_final_hash
     hashes_match = bool(verified and computed_hash and expected_hash and computed_hash == expected_hash)
     events_match = bool(jsonl_events is not None and jsonl_events == db_events)
+    attestation, attestation_sha256 = _load_match_attestation(match_id)
 
     return {
         "match_id": match_id,
@@ -647,6 +668,8 @@ async def get_match_proof(match_id: str, db: AsyncSession = Depends(get_db)):
         "published_final_hash": published_final_hash,
         "error": error,
         "cli_verify_cmd": f"python -m arena.scoring.verify_log {match_id}.jsonl",
+        "attestation": attestation,
+        "attestation_sha256": attestation_sha256,
     }
 
 
@@ -749,6 +772,62 @@ async def inspect_match_agent(
         elif kind in ("agent.death", "entity.kill", "dragon.lethal_hit"):
             combat.append(ev)
 
+    usage_row = (
+        await db.execute(
+            text(
+                "SELECT COUNT(*) AS requests, "
+                "COALESCE(SUM(tokens_in), 0) AS tokens_in, "
+                "COALESCE(SUM(tokens_out), 0) AS tokens_out, "
+                "COALESCE(SUM(cost_usd), 0) AS cost_usd, "
+                "COALESCE(ROUND(AVG(latency_ms))::int, 0) AS avg_latency_ms, "
+                "ARRAY_AGG(DISTINCT provider) AS providers, "
+                "ARRAY_AGG(DISTINCT model) FILTER (WHERE model IS NOT NULL) AS models "
+                "FROM inference_usage WHERE match_id = :mid AND agent_id = :aid"
+            ),
+            {"mid": match_id, "aid": agent_id},
+        )
+    ).mappings().first()
+
+    usage = {
+        "requests": int(usage_row["requests"] or 0) if usage_row else 0,
+        "tokens_in": int(usage_row["tokens_in"] or 0) if usage_row else 0,
+        "tokens_out": int(usage_row["tokens_out"] or 0) if usage_row else 0,
+        "cost_usd": round(float(usage_row["cost_usd"] or 0.0), 6) if usage_row else 0.0,
+        "avg_latency_ms": int(usage_row["avg_latency_ms"] or 0) if usage_row else 0,
+        "providers": list(usage_row["providers"] or []) if usage_row else [],
+        "models": list(usage_row["models"] or []) if usage_row else [],
+    }
+
+    attestation_doc, attestation_sha256 = _load_match_attestation(match_id)
+    agent_attestation = None
+    if attestation_doc:
+        for c in attestation_doc.get("containers", []):
+            if c.get("agent_id") == agent_id:
+                agent_attestation = {
+                    **c,
+                    "sandbox": attestation_doc.get("sandbox"),
+                    "attested_at": attestation_doc.get("attested_at"),
+                    "manifest_sha256": attestation_sha256,
+                }
+                break
+
+    ac_checks: dict[str, dict] = {}
+    for v in violations:
+        rule_name = str(v.get("rule") or "")
+        if rule_name.startswith("anticheat."):
+            check = str(v.get("detail", {}).get("check") or rule_name.removeprefix("anticheat."))
+            vl = float(v.get("detail", {}).get("vl") or 1.0)
+            entry = ac_checks.setdefault(check, {"check": check, "flags": 0, "max_vl": 0.0, "setbacks": 0})
+            entry["flags"] += 1
+            entry["max_vl"] = max(entry["max_vl"], vl)
+            if v.get("detail", {}).get("setback"):
+                entry["setbacks"] += 1
+
+    anticheat_summary = {
+        "total_flags": sum(c["flags"] for c in ac_checks.values()),
+        "checks": sorted(ac_checks.values(), key=lambda x: (-x["flags"], x["check"])),
+    }
+
     return {
         "match_id": match_id,
         "agent": dict(info),
@@ -757,6 +836,9 @@ async def inspect_match_agent(
         "dragon_hits": dragon_hits,
         "violations": violations,
         "combat": combat[-50:],
+        "usage": usage,
+        "anticheat_summary": anticheat_summary,
+        "attestation": agent_attestation,
     }
 
 
@@ -816,6 +898,61 @@ async def open_dispute(
     await _write_audit(db, actor=f"user:{user['id']}", action="dispute.opened", target=str(created["id"]))
     await db.commit()
     return created
+
+@public_app.get("/v1/matches/{match_id}/usage")
+async def get_match_usage(match_id: str, db: AsyncSession = Depends(get_db)):
+    exists = (
+        await db.execute(text("SELECT id FROM matches WHERE id = :mid"), {"mid": match_id})
+    ).first()
+    if not exists:
+        raise HTTPException(status_code=404, detail="match not found")
+
+    rows = (
+        await db.execute(
+            text(
+                "SELECT u.agent_id, a.name, "
+                "COUNT(*) AS requests, "
+                "COALESCE(SUM(u.tokens_in), 0) AS tokens_in, "
+                "COALESCE(SUM(u.tokens_out), 0) AS tokens_out, "
+                "COALESCE(SUM(u.cost_usd), 0) AS cost_usd, "
+                "COALESCE(ROUND(AVG(u.latency_ms))::int, 0) AS avg_latency_ms, "
+                "ARRAY_AGG(DISTINCT u.provider) AS providers, "
+                "ARRAY_AGG(DISTINCT u.model) FILTER (WHERE u.model IS NOT NULL) AS models "
+                "FROM inference_usage u "
+                "LEFT JOIN agents a ON u.agent_id = a.id "
+                "WHERE u.match_id = :mid "
+                "GROUP BY u.agent_id, a.name "
+                "ORDER BY cost_usd DESC, tokens_in DESC"
+            ),
+            {"mid": match_id},
+        )
+    ).mappings().all()
+
+    agents = [
+        {
+            "agent_id": r["agent_id"],
+            "name": r["name"] or r["agent_id"],
+            "requests": int(r["requests"]),
+            "tokens_in": int(r["tokens_in"]),
+            "tokens_out": int(r["tokens_out"]),
+            "cost_usd": round(float(r["cost_usd"]), 6),
+            "avg_latency_ms": int(r["avg_latency_ms"]),
+            "providers": list(r["providers"] or []),
+            "models": list(r["models"] or []),
+        }
+        for r in rows
+    ]
+    return {
+        "match_id": match_id,
+        "totals": {
+            "requests": sum(a["requests"] for a in agents),
+            "tokens_in": sum(a["tokens_in"] for a in agents),
+            "tokens_out": sum(a["tokens_out"] for a in agents),
+            "cost_usd": round(sum(a["cost_usd"] for a in agents), 6),
+        },
+        "agents": agents,
+    }
+
 
 
 # ---- Private Admin API (/v1/admin/...) -----------------------------------------------------------
@@ -1075,3 +1212,50 @@ async def admin_audit_log(
         )
     ).mappings().all()
     return {"entries": [dict(r) for r in rows]}
+
+@admin_app.post("/v1/admin/matches/{match_id}/proxy-tokens", dependencies=[Depends(require_admin)])
+async def admin_mint_proxy_tokens(
+    match_id: str,
+    body: ProxyTokenMintIn,
+    db: AsyncSession = Depends(get_db),
+):
+    rows = (
+        await db.execute(
+            text("SELECT agent_id FROM match_agents WHERE match_id = :mid"),
+            {"mid": match_id},
+        )
+    ).scalars().all()
+    if not rows:
+        raise HTTPException(status_code=404, detail="match not found or has no assigned agents")
+
+    targets = [aid for aid in rows if not body.agent_ids or aid in body.agent_ids]
+    minted = [
+        await mint_agent_token(
+            match_id=match_id,
+            agent_id=aid,
+            budget_usd=body.budget_usd,
+            rpm_limit=body.rpm_limit,
+            allowed_models=body.allowed_models,
+            ttl_s=body.ttl_s,
+        )
+        for aid in targets
+    ]
+    await _write_audit(db, actor="admin", action="proxy_tokens.minted", target=match_id)
+    await db.commit()
+    return {"match_id": match_id, "tokens": minted}
+
+
+@admin_app.delete("/v1/admin/matches/{match_id}/proxy-tokens", dependencies=[Depends(require_admin)])
+async def admin_revoke_proxy_tokens(match_id: str, db: AsyncSession = Depends(get_db)):
+    revoked = await revoke_match_tokens(match_id)
+    await _write_audit(db, actor="admin", action="proxy_tokens.revoked", target=match_id)
+    await db.commit()
+    return {"match_id": match_id, "revoked": revoked}
+
+@admin_app.get("/v1/admin/matches/{match_id}/agents/{agent_id}/logs", dependencies=[Depends(require_admin)])
+async def admin_agent_logs(
+    match_id: str,
+    agent_id: str,
+    lines: int = Query(default=80, ge=1, le=500),
+):
+    return await tail_agent_log(match_id, agent_id, lines=lines)

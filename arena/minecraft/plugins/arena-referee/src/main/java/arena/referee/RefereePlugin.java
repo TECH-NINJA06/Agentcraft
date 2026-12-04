@@ -48,10 +48,17 @@ public final class RefereePlugin extends JavaPlugin implements Listener {
     public void onEnable() {
         try {
             start();
+            GrimBridge.register(this, (uuid, rule, detail) -> {
+                String agentId = agents.idOf(uuid);
+                if (agentId != null) {
+                    emit("rule.violation", agentId, detail);
+                }
+            });
         } catch (Exception e) {
             getLogger().log(Level.SEVERE, "Referee cannot start, stopping the server", e);
             Bukkit.shutdown();
         }
+
     }
 
     private void start() throws Exception {

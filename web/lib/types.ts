@@ -132,6 +132,12 @@ export interface MatchProof {
   published_final_hash: string | null;
   error: string | null;
   cli_verify_cmd: string;
+  attestation_sha256?: string | null;
+  attestation?: {
+    attested_at: string;
+    sandbox: NonNullable<AgentAttestation["sandbox"]>;
+    containers: AgentAttestation[];
+  } | null;
 }
 
 export interface AgentInspection {
@@ -160,6 +166,9 @@ export interface AgentInspection {
     detail: Record<string, unknown>;
   }>;
   combat: FeedEvent[];
+  usage?: AgentInferenceUsage;
+  attestation?: AgentAttestation | null;
+  anticheat_summary?: AntiCheatSummary;
 }
 
 export interface PortalUser {
@@ -282,4 +291,45 @@ export interface AdminAuditEntry {
   target: string;
   ts?: string;
   created_at?: string;
+}
+
+export interface AgentInferenceUsage {
+  requests: number;
+  tokens_in: number;
+  tokens_out: number;
+  cost_usd: number;
+  avg_latency_ms: number;
+  providers: string[];
+  models: string[];
+}
+
+export interface AgentAttestation {
+  agent_id: string;
+  agent_name: string;
+  container_name: string;
+  container_id: string;
+  image_ref: string;
+  image_digest: string;
+  budget_usd: number;
+  rpm_limit: number;
+  attested_at?: string;
+  manifest_sha256?: string | null;
+  sandbox?: {
+    network_mode: string;
+    egress_blocked: boolean;
+    read_only_rootfs: boolean;
+    cpus: string;
+    memory: string;
+    pids_limit: number;
+  };
+}
+
+export interface AntiCheatSummary {
+  total_flags: number;
+  checks: Array<{
+    check: string;
+    flags: number;
+    max_vl: number;
+    setbacks: number;
+  }>;
 }
