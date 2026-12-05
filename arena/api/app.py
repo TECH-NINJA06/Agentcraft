@@ -1,18 +1,20 @@
 import asyncio
 from contextlib import asynccontextmanager
+from datetime import datetime, timedelta, timezone
 import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import secrets
 import uuid
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, Response
 import httpx
 from pydantic import BaseModel
-from sqlalchemy import text
+from sqlalchemy import bindparam, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from arena.api.schemas import (
@@ -27,6 +29,7 @@ from arena.api.schemas import (
 )
 from arena.control_client import ControlClient
 from arena.db.database import SessionLocal, engine, ensure_match_and_partition
+from arena.db.migrate import migrate
 from arena.orchestrator.manager import launcher_manager, read_runtime_from_redis
 from arena.scoring import verify_log
 from arena.scoring.db_scorer import score_match_from_db
@@ -39,18 +42,32 @@ MC_SERVER_HOST = os.environ.get("ARENA_PUBLIC_MC_HOST", "127.0.0.1")
 MC_SERVER_PORT = int(os.environ.get("ARENA_PUBLIC_MC_PORT", "25565"))
 MC_VERSION = os.environ.get("ARENA_MC_VERSION", "1.21.11")
 ADMIN_TOKEN = os.environ.get("ARENA_ADMIN_TOKEN", "")
-DEV_AUTH = os.environ.get("ARENA_DEV_AUTH", "1") == "1"
+# "dev:<name>" logins skip GitHub entirely. Off unless asked for: anyone could sign in as anyone.
+DEV_AUTH = os.environ.get("ARENA_DEV_AUTH", "0") == "1"
+SESSION_DAYS = int(os.environ.get("ARENA_SESSION_DAYS", "30"))
+# Spectators see Sealed matches this far behind, so nobody can relay positions to an agent's owner.
+SPECTATOR_DELAY_S = int(os.environ.get("ARENA_SPECTATOR_DELAY_S", "120"))
+LIVE_STATES = ("CONNECTED", "COUNTDOWN", "LIVE", "PODIUM")
+FINAL_STATES = ("ENDED", "PUBLISHED", "DISPUTED", "CANCELLED", "FAILED")
+MATCH_ID_RE = re.compile(r"^m_[A-Za-z0-9_-]{1,60}$")
+
+
+@asynccontextmanager
+async def public_lifespan(_app: FastAPI):
+    await migrate()
+    yield
 
 
 @asynccontextmanager
 async def admin_lifespan(_app: FastAPI):
+    await migrate()
     try:
         yield
     finally:
         await launcher_manager.shutdown_all()
 
 
-public_app = FastAPI(title="Minecraft AI Arena API", version="1.0.0")
+public_app = FastAPI(title="Minecraft AI Arena API", version="1.0.0", lifespan=public_lifespan)
 admin_app = FastAPI(title="Minecraft AI Arena Admin API", version="1.0.0", lifespan=admin_lifespan)
 
 cors_origins = [o.strip() for o in os.environ.get("ARENA_CORS_ORIGINS", "*").split(",") if o.strip()]
@@ -106,19 +123,112 @@ async def _write_audit(db: AsyncSession, actor: str, action: str, target: str) -
     )
 
 
+def _token_hash(token: str) -> str:
+    return hashlib.sha256(token.encode("utf-8")).hexdigest()
+
+
+async def _new_session(db: AsyncSession, user_id: str) -> str:
+    """A random token for the browser. Only its hash is stored."""
+    token = "ses_" + secrets.token_urlsafe(32)
+    await db.execute(
+        text("INSERT INTO sessions (token_hash, user_id, expires_at) VALUES (:h, :uid, :exp)"),
+        {"h": _token_hash(token), "uid": user_id, "exp": datetime.now(timezone.utc) + timedelta(days=SESSION_DAYS)},
+    )
+    return token
+
+
 async def current_user(
     authorization: str | None = Header(default=None),
     db: AsyncSession = Depends(get_db),
 ) -> dict:
     if not authorization or not authorization.startswith("Bearer "):
         raise HTTPException(status_code=401, detail="missing bearer token")
-    user_id = authorization.removeprefix("Bearer ").strip()
+    token = authorization.removeprefix("Bearer ").strip()
     row = (
-        await db.execute(text("SELECT id, email, github_id FROM users WHERE id = :id"), {"id": user_id})
+        await db.execute(
+            text(
+                "SELECT u.id, u.email, u.github_id FROM sessions s JOIN users u ON s.user_id = u.id "
+                "WHERE s.token_hash = :h AND s.expires_at > NOW()"
+            ),
+            {"h": _token_hash(token)},
+        )
     ).mappings().first()
     if not row:
-        raise HTTPException(status_code=401, detail="invalid token")
+        raise HTTPException(status_code=401, detail="invalid or expired token")
     return dict(row)
+
+
+def _valid_match_id(match_id: str) -> str:
+    """Match ids end up in file paths; nothing else may."""
+    if not MATCH_ID_RE.match(match_id):
+        raise HTTPException(status_code=404, detail="match not found")
+    return match_id
+
+
+async def _match_view(db: AsyncSession, match_id: str) -> dict:
+    """What the public may see of a match right now. Sealed matches are shown with a delay while they run."""
+    row = (
+        await db.execute(
+            text(
+                "SELECT m.state, EXISTS (SELECT 1 FROM match_agents ma JOIN agents a ON ma.agent_id = a.id "
+                "WHERE ma.match_id = m.id AND a.division = 'sealed') AS sealed "
+                "FROM matches m WHERE m.id = :mid"
+            ),
+            {"mid": match_id},
+        )
+    ).mappings().first()
+    if not row:
+        raise HTTPException(status_code=404, detail="match not found")
+    live = row["state"] in LIVE_STATES
+    delayed = bool(row["sealed"]) and live and SPECTATOR_DELAY_S > 0
+    cutoff = datetime.now(timezone.utc) - timedelta(seconds=SPECTATOR_DELAY_S) if delayed else None
+    return {"state": row["state"], "sealed": bool(row["sealed"]), "live": live, "cutoff": cutoff}
+
+
+def _ts_filter(view: dict, column: str = "ts") -> tuple[str, dict]:
+    if view["cutoff"] is None:
+        return "", {}
+    return f" AND {column} <= :cutoff", {"cutoff": view["cutoff"]}
+
+
+async def _public_seed(db: AsyncSession, tournament_id: str, seed: str | None) -> str | None:
+    """The seed stays secret until every match of the tournament is over (D4)."""
+    counts = (
+        await db.execute(
+            text(
+                "SELECT COUNT(*) AS total, COUNT(*) FILTER (WHERE state IN :final) AS over "
+                "FROM matches WHERE tournament_id = :tid"
+            ).bindparams(bindparam("final", expanding=True)),
+            {"tid": tournament_id, "final": list(FINAL_STATES)},
+        )
+    ).mappings().first()
+    return seed if counts and counts["total"] > 0 and counts["total"] == counts["over"] else None
+
+
+async def _completeness(db: AsyncSession, match_id: str) -> dict:
+    """Is every event of the log in the database? Results computed from a partial set prove nothing."""
+    row = (
+        await db.execute(
+            text(
+                "SELECT COUNT(*) AS n, COALESCE(MAX(seq), 0) AS last, "
+                "(SELECT type FROM events WHERE match_id = :mid ORDER BY seq DESC LIMIT 1) AS last_type, "
+                "(SELECT hash FROM events WHERE match_id = :mid ORDER BY seq DESC LIMIT 1) AS last_hash, "
+                "(SELECT final_log_hash FROM matches WHERE id = :mid) AS final_hash "
+                "FROM events WHERE match_id = :mid"
+            ),
+            {"mid": match_id},
+        )
+    ).mappings().first()
+    problems = []
+    if row["n"] == 0:
+        problems.append("no events")
+    if row["n"] != row["last"]:
+        problems.append(f"{row['last'] - row['n']} of {row['last']} events missing")
+    if row["last_type"] != "log.closed":
+        problems.append("the log was not closed")
+    if row["final_hash"] and row["last_hash"] != row["final_hash"]:
+        problems.append("the last event does not match the final hash")
+    return {"complete": not problems, "problems": problems, "events": int(row["n"])}
 
 
 async def require_admin(x_admin_token: str | None = Header(default=None)) -> None:
@@ -162,15 +272,18 @@ async def auth_github(body: GitHubAuthIn, db: AsyncSession = Depends(get_db)):
         await db.execute(text("SELECT id, email, github_id FROM users WHERE github_id = :gh"), {"gh": github_id})
     ).mappings().first()
     if existing:
-        return {"token": existing["id"], "user": dict(existing)}
+        token = await _new_session(db, existing["id"])
+        await db.commit()
+        return {"token": token, "user": dict(existing)}
 
     uid = new_id("u")
     await db.execute(
         text("INSERT INTO users (id, email, github_id) VALUES (:id, :email, :gh)"),
         {"id": uid, "email": email, "gh": github_id},
     )
+    token = await _new_session(db, uid)
     await db.commit()
-    return {"token": uid, "user": {"id": uid, "email": email, "github_id": github_id}}
+    return {"token": token, "user": {"id": uid, "email": email, "github_id": github_id}}
 
 
 @public_app.get("/v1/me")
@@ -187,7 +300,7 @@ async def get_me(user: dict = Depends(current_user), db: AsyncSession = Depends(
         await db.execute(
             text(
                 "SELECT a.id, a.team_id, t.name AS team_name, a.name, a.division, "
-                "a.mc_uuid, a.model_declared, a.image_ref, a.status "
+                "a.mc_uuid, a.model_declared, a.image_ref, a.status, a.verify_report "
                 "FROM agents a JOIN teams t ON a.team_id = t.id "
                 "WHERE t.owner_id = :uid ORDER BY t.name ASC, a.name ASC"
             ),
@@ -301,6 +414,21 @@ async def patch_agent(
     if not row:
         raise HTTPException(status_code=403, detail="agent not found or forbidden")
     updates = body.model_dump(exclude_unset=True, mode="json")
+    if set(updates) & {"division", "mc_uuid", "image_ref"}:
+        busy = (
+            await db.execute(
+                text(
+                    "SELECT 1 FROM match_agents ma JOIN matches m ON ma.match_id = m.id "
+                    "WHERE ma.agent_id = :aid AND m.state NOT IN :final LIMIT 1"
+                ).bindparams(bindparam("final", expanding=True)),
+                {"aid": agent_id, "final": list(FINAL_STATES)},
+            )
+        ).first()
+        if busy:
+            raise HTTPException(status_code=409, detail="the agent is entered in a match that is not over")
+        # What was verified is not what will play any more.
+        updates["status"] = "registered"
+        updates["verify_report"] = None
     if updates:
         sets = ", ".join(f"{k} = :{k}" for k in updates)
         await db.execute(text(f"UPDATE agents SET {sets} WHERE id = :aid"), {**updates, "aid": agent_id})
@@ -323,6 +451,19 @@ async def verify_agent(agent_id: str, user: dict = Depends(current_user), db: As
         raise HTTPException(status_code=400, detail="open division agent requires mc_uuid")
     if agent["division"] == "sealed" and not agent["image_ref"]:
         raise HTTPException(status_code=400, detail="sealed division agent requires image_ref")
+    if agent["status"] in ("verified", "verifying"):
+        return {"agent_id": agent_id, "status": agent["status"]}
+    if agent["division"] == "sealed":
+        # The 60-second smoke test runs in the smoke worker (python -m arena.runner.smoke_agent --worker);
+        # it sets the status to verified or failed and stores what it found in verify_report.
+        await db.execute(
+            text("UPDATE agents SET status = 'verifying', verify_requested_at = NOW(), verify_report = NULL WHERE id = :aid"),
+            {"aid": agent_id},
+        )
+        await db.commit()
+        return {"agent_id": agent_id, "status": "verifying"}
+    # Open agents run on the team's own machine; the platform cannot start them, so it checks them when
+    # they join the match lobby.
     await db.execute(text("UPDATE agents SET status = 'verified' WHERE id = :aid"), {"aid": agent_id})
     await db.commit()
     return {"agent_id": agent_id, "status": "verified"}
@@ -332,10 +473,15 @@ async def verify_agent(agent_id: str, user: dict = Depends(current_user), db: As
 async def list_tournaments(db: AsyncSession = Depends(get_db)):
     rows = (
         await db.execute(
-            text("SELECT id, name, version, seed_hash, seed, rules_json, starts_at FROM tournaments ORDER BY starts_at DESC NULLS LAST")
+            text("SELECT id, name, version, seed_hash, seed, rules_json, starts_at, season FROM tournaments ORDER BY starts_at DESC NULLS LAST")
         )
     ).mappings().all()
-    return {"tournaments": [dict(r) for r in rows]}
+    out = []
+    for r in rows:
+        item = dict(r)
+        item["seed"] = await _public_seed(db, item["id"], item["seed"])
+        out.append(item)
+    return {"tournaments": out}
 
 
 @public_app.get("/v1/tournaments/{tournament_id}")
@@ -347,6 +493,7 @@ async def get_tournament(tournament_id: str, db: AsyncSession = Depends(get_db))
         raise HTTPException(status_code=404, detail="tournament not found")
     data = dict(row)
     data["max_duration"] = str(data["max_duration"])
+    data["seed"] = await _public_seed(db, tournament_id, data["seed"])
     return data
 
 
@@ -362,9 +509,12 @@ async def enter_tournament(
     ).mappings().first()
     if not agent:
         raise HTTPException(status_code=403, detail="agent not found or forbidden")
+    if agent["status"] != "verified":
+        raise HTTPException(status_code=409, detail="verify the agent before entering it")
+    # Once the server is up (CONNECTED) its roster is fixed; a later entry could never join.
     match = (
         await db.execute(
-            text("SELECT id FROM matches WHERE tournament_id = :tid AND state IN ('REGISTERED', 'VERIFIED', 'CONNECTED') LIMIT 1"),
+            text("SELECT id FROM matches WHERE tournament_id = :tid AND state IN ('REGISTERED', 'VERIFIED') LIMIT 1"),
             {"tid": tournament_id},
         )
     ).mappings().first()
@@ -500,16 +650,18 @@ async def get_match_events(
     limit: int = Query(default=200, ge=1, le=1000),
     db: AsyncSession = Depends(get_db),
 ):
+    view = await _match_view(db, match_id)
+    cond, extra = _ts_filter(view)
     rows = (
         await db.execute(
             text(
                 "SELECT match_id, seq, tick, ts, type, agent_id, data, hash "
-                "FROM events WHERE match_id = :id AND seq > :after ORDER BY seq ASC LIMIT :limit"
+                f"FROM events WHERE match_id = :id AND seq > :after{cond} ORDER BY seq ASC LIMIT :limit"
             ),
-            {"id": match_id, "after": after, "limit": limit},
+            {"id": match_id, "after": after, "limit": limit, **extra},
         )
     ).mappings().all()
-    return {"match_id": match_id, "events": [dict(r) for r in rows]}
+    return {"match_id": match_id, "delay_s": SPECTATOR_DELAY_S if view["cutoff"] else 0, "events": [dict(r) for r in rows]}
 
 
 def _serialize_event(row: dict) -> dict:
@@ -528,10 +680,13 @@ def _serialize_event(row: dict) -> dict:
 
 
 def _match_log_paths(match_id: str) -> tuple[Path, Path]:
+    _valid_match_id(match_id)
     log_dir = RUNS_DIR / match_id / "server" / "arena-logs"
     return log_dir / f"{match_id}.jsonl", log_dir / f"{match_id}.final.json"
 
 def _load_match_attestation(match_id: str) -> tuple[dict | None, str | None]:
+    if not MATCH_ID_RE.match(match_id):
+        return None, None
     attest_path = RUNS_DIR / match_id / "attestation.json"
     if not attest_path.is_file():
         return None, None
@@ -578,17 +733,20 @@ async def get_match_replay(
         )
     ).scalar_one()
 
+    view = await _match_view(db, match_id)
+    cond, extra = _ts_filter(view)
     rows = (
         await db.execute(
             text(
                 "SELECT seq, tick, ts, type, agent_id, data "
-                "FROM events WHERE match_id = :mid ORDER BY seq ASC LIMIT :lim"
+                f"FROM events WHERE match_id = :mid{cond} ORDER BY seq ASC LIMIT :lim"
             ),
-            {"mid": match_id, "lim": limit},
+            {"mid": match_id, "lim": limit, **extra},
         )
     ).mappings().all()
 
     return {
+        "delay_s": SPECTATOR_DELAY_S if view["cutoff"] else 0,
         "match_id": match_id,
         "state": match["state"],
         "total_events": int(total_events),
@@ -673,9 +831,18 @@ async def get_match_proof(match_id: str, db: AsyncSession = Depends(get_db)):
     }
 
 
+async def _require_not_live_sealed(match_id: str) -> None:
+    """The whole log at once would undo the spectator delay."""
+    async with SessionLocal() as db:
+        view = await _match_view(db, match_id)
+    if view["cutoff"] is not None:
+        raise HTTPException(status_code=403, detail="the log of a Sealed match is published when it ends")
+
+
 @public_app.get("/v1/matches/{match_id}/log.jsonl")
 async def download_match_log(match_id: str):
     jsonl_path, _ = _match_log_paths(match_id)
+    await _require_not_live_sealed(match_id)
     if not jsonl_path.is_file():
         raise HTTPException(status_code=404, detail="raw .jsonl log not found on disk")
     return FileResponse(
@@ -688,6 +855,7 @@ async def download_match_log(match_id: str):
 @public_app.get("/v1/matches/{match_id}/final.json")
 async def download_match_final(match_id: str):
     _, final_path = _match_log_paths(match_id)
+    await _require_not_live_sealed(match_id)
     if not final_path.is_file():
         raise HTTPException(status_code=404, detail="final hash manifest not found on disk")
     return FileResponse(
@@ -724,16 +892,18 @@ async def inspect_match_agent(
         )
     ).mappings().first()
 
+    view = await _match_view(db, match_id)
+    cond, extra = _ts_filter(view)
     rows = (
         await db.execute(
             text(
                 "SELECT seq, tick, ts, type, agent_id, data "
                 "FROM events WHERE match_id = :mid AND agent_id = :aid "
                 "AND type IN ('milestone.reached', 'entity.damage', 'dragon.lethal_hit', "
-                "'rule.violation', 'agent.death', 'entity.kill', 'agent.join', 'agent.leave') "
+                f"'rule.violation', 'agent.death', 'entity.kill', 'agent.join', 'agent.leave'){cond} "
                 "ORDER BY seq ASC"
             ),
-            {"mid": match_id, "aid": agent_id},
+            {"mid": match_id, "aid": agent_id, **extra},
         )
     ).mappings().all()
 
@@ -847,7 +1017,8 @@ async def leaderboard(season: str | None = None, division: str | None = None, db
     filters = ["m.state = 'PUBLISHED'"]
     params: dict = {}
     if season:
-        filters.append("t.id = :season")
+        # A season label groups tournaments; a tournament id still works for a single tournament.
+        filters.append("(t.season = :season OR t.id = :season)")
         params["season"] = season
     if division:
         filters.append("a.division = :division")
@@ -884,6 +1055,17 @@ async def open_dispute(
     ).mappings().first()
     if not match:
         raise HTTPException(status_code=404, detail="match not found")
+    entered = (
+        await db.execute(
+            text(
+                "SELECT 1 FROM match_agents ma JOIN agents a ON ma.agent_id = a.id JOIN teams t ON a.team_id = t.id "
+                "WHERE ma.match_id = :mid AND t.owner_id = :uid LIMIT 1"
+            ),
+            {"mid": match_id, "uid": user["id"]},
+        )
+    ).first()
+    if not entered:
+        raise HTTPException(status_code=403, detail="only teams that played in this match can dispute it")
 
     res = await db.execute(
         text(
@@ -953,6 +1135,112 @@ async def get_match_usage(match_id: str, db: AsyncSession = Depends(get_db)):
         "agents": agents,
     }
 
+MAP_DIMS = ("overworld", "nether", "the_end")
+# Maps from the first version of the referee: +/-512 blocks, one full image per dimension.
+LEGACY_MAP = {"radius": 512, "step": 4, "size": 256}
+# Where the spectator camera (arena/spectator) is reached from a browser.
+CAMERA_URL = os.environ.get("ARENA_CAMERA_URL", "http://127.0.0.1:8004")
+
+
+def _map_dir(match_id: str) -> Path:
+    return RUNS_DIR / match_id / "server" / "arena-logs" / "map"
+
+
+async def _full_map_public(db: AsyncSession, match_id: str, view: dict) -> bool:
+    """The full biome map is the seed in picture form, so it is shown when the seed would be (D4): once
+    the match is over and so is every other match of its tournament (they share the seed)."""
+    if view["state"] not in FINAL_STATES:
+        return False
+    tid = (await db.execute(text("SELECT tournament_id FROM matches WHERE id = :mid"), {"mid": match_id})).scalar()
+    return tid is None or await _public_seed(db, tid, "shown") is not None
+
+
+def _explored_snapshot(map_dir: Path, dim: str, cutoff: datetime | None) -> tuple[int, Path] | None:
+    """The newest explored map, or for a delayed (Sealed) match the newest one from before the cutoff."""
+    limit_ms = int(cutoff.timestamp() * 1000) if cutoff else None
+    best: tuple[int, Path] | None = None
+    for p in map_dir.glob(f"explored_{dim}_*.png"):
+        try:
+            t = int(p.stem.rsplit("_", 1)[1])
+        except ValueError:
+            continue
+        if (limit_ms is None or t <= limit_ms) and (best is None or t > best[0]):
+            best = (t, p)
+    return best
+
+
+@public_app.get("/v1/matches/{match_id}/map/meta")
+async def get_match_map_meta(match_id: str, db: AsyncSession = Depends(get_db)):
+    """The biome maps of a match. While the seed is secret only the explored part is shown (fog of war);
+    a Sealed match shows it as it was SPECTATOR_DELAY_S ago. "version" changes when the image does."""
+    _valid_match_id(match_id)
+    view = await _match_view(db, match_id)
+    full = await _full_map_public(db, match_id, view)
+    map_dir = _map_dir(match_id)
+    dims: dict = {}
+    if (map_dir / "meta.json").is_file():
+        dims = json.loads((map_dir / "meta.json").read_text(encoding="utf-8")).get("dimensions", {})
+    elif full:
+        legacy = map_dir.parent
+        dims = {d: LEGACY_MAP for d in MAP_DIMS if (legacy / f"map_{d}.png").is_file()}
+    out = {}
+    for dim in MAP_DIMS:
+        if dim not in dims:
+            continue
+        geometry = {k: int(dims[dim][k]) for k in ("radius", "step", "size")}
+        if full:
+            out[dim] = {**geometry, "version": "full"}
+        else:
+            snap = _explored_snapshot(map_dir, dim, view["cutoff"])
+            out[dim] = {**geometry, "version": str(snap[0]) if snap else None}
+    return {
+        "match_id": match_id,
+        "available": bool(out),
+        "mode": "full" if full else "explored",
+        "delay_s": SPECTATOR_DELAY_S if view["cutoff"] else 0,
+        "dimensions": out,
+    }
+
+
+@public_app.get("/v1/matches/{match_id}/map/{dimension}.png")
+async def get_match_map_png(match_id: str, dimension: str, db: AsyncSession = Depends(get_db)):
+    if dimension not in MAP_DIMS:
+        raise HTTPException(status_code=400, detail="dimension must be overworld, nether, or the_end")
+    _valid_match_id(match_id)
+    view = await _match_view(db, match_id)
+    map_dir = _map_dir(match_id)
+    if await _full_map_public(db, match_id, view):
+        path = map_dir / f"full_{dimension}.png"
+        if not path.is_file():
+            path = map_dir.parent / f"map_{dimension}.png"
+        if not path.is_file():
+            raise HTTPException(status_code=404, detail="biome map not rendered for this match")
+        return FileResponse(path, media_type="image/png", headers={"Cache-Control": "public, max-age=3600"})
+    # The referee keeps only the newest snapshots, so the chosen one can vanish; read it whole, once.
+    for _ in range(3):
+        snap = _explored_snapshot(map_dir, dimension, view["cutoff"])
+        if snap is None:
+            raise HTTPException(status_code=404, detail="nothing explored yet")
+        try:
+            content = snap[1].read_bytes()
+        except FileNotFoundError:
+            continue
+        return Response(content=content, media_type="image/png", headers={"Cache-Control": "private, max-age=10"})
+    raise HTTPException(status_code=503, detail="the map is being updated, try again")
+
+
+@public_app.get("/v1/matches/{match_id}/camera")
+async def get_match_camera(match_id: str, db: AsyncSession = Depends(get_db)):
+    """Whether the agent camera can be watched. Never for a live Sealed match: its spectators are kept
+    SPECTATOR_DELAY_S behind, and a live picture would undo that."""
+    _valid_match_id(match_id)
+    view = await _match_view(db, match_id)
+    if view["sealed"]:
+        return {"available": False, "reason": "sealed", "url": None}
+    # The orchestrator writes camera.json when it starts the server and removes it when the match is over.
+    if view["state"] in FINAL_STATES or not (RUNS_DIR / match_id / "camera.json").is_file():
+        return {"available": False, "reason": "not_running", "url": None}
+    return {"available": True, "reason": None, "url": CAMERA_URL}
 
 
 # ---- Private Admin API (/v1/admin/...) -----------------------------------------------------------
@@ -964,8 +1252,8 @@ async def admin_create_tournament(body: TournamentCreateIn, db: AsyncSession = D
     seed_hash = hashlib.sha256(body.seed.encode("utf-8")).hexdigest()
     await db.execute(
         text(
-            "INSERT INTO tournaments (id, name, version, seed_hash, seed, rules_json, starts_at, max_duration) "
-            "VALUES (:id, :name, :version, :seed_hash, :seed, CAST(:rules AS jsonb), :starts_at, make_interval(hours => :hrs))"
+            "INSERT INTO tournaments (id, name, version, seed_hash, seed, rules_json, starts_at, max_duration, season) "
+            "VALUES (:id, :name, :version, :seed_hash, :seed, CAST(:rules AS jsonb), :starts_at, make_interval(hours => :hrs), :season)"
         ),
         {
             "id": tid,
@@ -976,6 +1264,7 @@ async def admin_create_tournament(body: TournamentCreateIn, db: AsyncSession = D
             "rules": json.dumps(body.rules_json),
             "starts_at": body.starts_at,
             "hrs": body.max_duration_hours,
+            "season": body.season,
         },
     )
     await _write_audit(db, actor="admin", action="create_tournament", target=tid)
@@ -1035,9 +1324,24 @@ async def admin_start_match(match_id: str, countdown_seconds: int = 60, db: Asyn
 
 @admin_app.post("/v1/admin/matches/{match_id}/publish", dependencies=[Depends(require_admin)])
 async def admin_publish_match(match_id: str, db: AsyncSession = Depends(get_db)):
+    open_disputes = (
+        await db.execute(
+            text("SELECT COUNT(*) FROM disputes WHERE match_id = :mid AND LOWER(status) = 'open'"),
+            {"mid": match_id},
+        )
+    ).scalar_one()
+    if open_disputes:
+        raise HTTPException(status_code=409, detail=f"cannot publish: {open_disputes} open dispute(s)")
+    complete = await _completeness(db, match_id)
+    if not complete["complete"]:
+        raise HTTPException(status_code=409, detail="cannot publish: " + "; ".join(complete["problems"]))
     computed = await score_match_from_db(match_id)
-    if computed["status"] == "disputed":
-        raise HTTPException(status_code=409, detail="cannot publish match with open disputes")
+    # Scoring raises each referee dispute once; a reviewed one (resolved or dismissed) no longer blocks.
+    # The disputed kill itself still does not count: the scorer has no way to apply a ruling.
+    if computed.get("open_disputes"):
+        raise HTTPException(
+            status_code=409, detail=f"cannot publish: scoring raised {computed['open_disputes']} dispute(s) to review"
+        )
     await db.execute(text("UPDATE matches SET state = 'PUBLISHED' WHERE id = :mid"), {"mid": match_id})
     await _write_audit(db, actor="admin", action="publish_match", target=match_id)
     await db.commit()

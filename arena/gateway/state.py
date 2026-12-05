@@ -1,7 +1,9 @@
 """In-memory live match state hydrated from Postgres and updated from Redis pub/sub."""
 
 from collections import deque
+from datetime import datetime, timedelta, timezone
 import json
+import os
 from typing import Any
 from sqlalchemy import text
 
@@ -242,6 +244,35 @@ class MatchState:
         }
 
 
+# Spectators see Sealed matches this far behind, so nobody can relay positions to an agent's owner.
+SPECTATOR_DELAY_S = int(os.environ.get("ARENA_SPECTATOR_DELAY_S", "120"))
+LIVE_STATES = ("CONNECTED", "COUNTDOWN", "LIVE", "PODIUM")
+
+
+def event_time(event: dict[str, Any]) -> datetime:
+    ts = event.get("ts")
+    if isinstance(ts, datetime):
+        return ts if ts.tzinfo else ts.replace(tzinfo=timezone.utc)
+    return datetime.fromisoformat(str(ts).replace("Z", "+00:00"))
+
+
+def release_due(state: "MatchState") -> bool:
+    """Applies the held-back events that are old enough to show. True if anything changed."""
+    if not state.held:
+        return False
+    cutoff = datetime.now(timezone.utc) - timedelta(seconds=state.delay_s)
+    state.held.sort(key=lambda e: int(e.get("seq", 0)))
+    changed = False
+    keep = []
+    for event in state.held:
+        if event_time(event) <= cutoff:
+            changed = state.apply(event) or changed
+        else:
+            keep.append(event)
+    state.held = keep
+    return changed
+
+
 async def hydrate_match_state(match_id: str) -> MatchState | None:
     async with engine.connect() as conn:
         match = (
@@ -254,6 +285,8 @@ async def hydrate_match_state(match_id: str) -> MatchState | None:
             return None
 
         state = MatchState(match_id=match_id, initial_phase=match["state"])
+        state.held = []
+        state.delay_s = 0
         roster = (
             await conn.execute(
                 text(
@@ -283,7 +316,12 @@ async def hydrate_match_state(match_id: str) -> MatchState | None:
                 {"mid": match_id},
             )
         ).mappings().all()
+        if SPECTATOR_DELAY_S > 0 and match["state"] in LIVE_STATES and any(r["division"] == "sealed" for r in roster):
+            state.delay_s = SPECTATOR_DELAY_S
         for r in rows:
-            state.apply(dict(r))
-
+            if state.delay_s:
+                state.held.append(dict(r))
+            else:
+                state.apply(dict(r))
+        release_due(state)
         return state

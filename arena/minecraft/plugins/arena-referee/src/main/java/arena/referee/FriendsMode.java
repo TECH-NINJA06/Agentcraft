@@ -139,6 +139,9 @@ final class FriendsMode implements Listener {
     @EventHandler(priority = EventPriority.LOWEST)
     public void onJoin(PlayerJoinEvent e) {
         Player p = e.getPlayer();
+        if (referee.isObserver(p.getUniqueId())) {
+            return; // a camera, not an agent: CameraObservers looks after it
+        }
         gate.joined(p.getUniqueId(), System.nanoTime());
         e.joinMessage(null);
         for (Player other : Bukkit.getOnlinePlayers()) {

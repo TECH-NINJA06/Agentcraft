@@ -19,7 +19,10 @@ CREATE TABLE IF NOT EXISTS agents (
     mc_uuid UUID UNIQUE,
     image_ref TEXT,
     model_declared TEXT,
-    status TEXT NOT NULL DEFAULT 'registered'
+    -- registered -> verifying (smoke test queued) -> verified | failed
+    status TEXT NOT NULL DEFAULT 'registered',
+    verify_requested_at TIMESTAMPTZ,
+    verify_report JSONB
 );
 
 CREATE TABLE IF NOT EXISTS tournaments (
@@ -30,7 +33,8 @@ CREATE TABLE IF NOT EXISTS tournaments (
     seed TEXT,
     rules_json JSONB NOT NULL DEFAULT '{}'::jsonb,
     starts_at TIMESTAMPTZ,
-    max_duration INTERVAL NOT NULL DEFAULT INTERVAL '72 hours'
+    max_duration INTERVAL NOT NULL DEFAULT INTERVAL '72 hours',
+    season TEXT
 );
 
 CREATE TABLE IF NOT EXISTS matches (
@@ -118,8 +122,22 @@ CREATE TABLE IF NOT EXISTS inference_usage (
     tokens_in INT NOT NULL DEFAULT 0,
     tokens_out INT NOT NULL DEFAULT 0,
     cost_usd NUMERIC(12, 6) NOT NULL DEFAULT 0,
+    model TEXT,
+    latency_ms INT,
     ts TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+
+CREATE INDEX IF NOT EXISTS idx_inference_usage_match ON inference_usage (match_id, agent_id);
+
+-- Login sessions: random tokens, stored hashed. A user's id is not a secret and must not be one.
+CREATE TABLE IF NOT EXISTS sessions (
+    token_hash TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    expires_at TIMESTAMPTZ NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions (user_id);
 
 CREATE TABLE IF NOT EXISTS audit_log (
     id BIGSERIAL PRIMARY KEY,

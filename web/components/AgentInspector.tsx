@@ -3,15 +3,21 @@
 import { useEffect, useState } from "react";
 import { API_URL } from "@/lib/api";
 import { AgentInspection, LiveAgent, MILESTONE_LADDER } from "@/lib/types";
+import type { CameraMode } from "./AgentCamera";
 
 export function AgentInspector({
   matchId,
   agent,
   onClose,
+  onWatch,
+  cameraNote,
 }: {
   matchId: string;
   agent: LiveAgent | null;
   onClose: () => void;
+  /** Set when this agent can be watched right now. */
+  onWatch?: (mode: CameraMode) => void;
+  cameraNote?: string | null;
 }) {
   const [detail, setDetail] = useState<AgentInspection | null>(null);
   const [loading, setLoading] = useState(false);
@@ -66,6 +72,22 @@ export function AgentInspector({
           >
             Close
           </button>
+        </div>
+
+        <div className="mt-3 flex flex-wrap items-center gap-2 text-xs">
+          {(["first", "third"] as CameraMode[]).map((m) => (
+            <button
+              key={m}
+              disabled={!onWatch}
+              onClick={() => onWatch?.(m)}
+              className="rounded-lg bg-zinc-900 px-2.5 py-1.5 text-zinc-200 hover:bg-zinc-800 disabled:cursor-not-allowed disabled:opacity-40"
+            >
+              {m === "first" ? "Watch · first person" : "Watch · third person"}
+            </button>
+          ))}
+          {!onWatch && (
+            <span className="text-[11px] text-zinc-500">{agent.online ? cameraNote : "The agent is offline."}</span>
+          )}
         </div>
 
         <div className="mt-4 flex-1 space-y-5 overflow-y-auto pr-1 text-xs">

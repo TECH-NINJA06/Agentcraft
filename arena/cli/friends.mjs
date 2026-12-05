@@ -23,8 +23,10 @@ export const DEFAULTS = {
   difficulty: 'hard',
   port: 25565,
   bind: '127.0.0.1',
-  pregen: { overworld: 1500, nether: 300 }
+  pregen: { overworld: 1500, nether: 300 },
+  cameras: 2 // agents that can be watched at once with arena/spectator; 0 turns the camera off
 }
+export const MAX_CAMERAS = 4
 
 /** A mistake by whoever typed the command. Shown without a stack trace. */
 export class UserError extends Error {}
@@ -58,6 +60,9 @@ export function checkMatch (match) {
   for (const r of [match.pregen?.overworld, match.pregen?.nether]) {
     if (!Number.isInteger(r) || r < 0 || r > 10000) fail('pre-generation radius must be 0 to 10000 blocks')
   }
+  const cameras = match.cameras ?? 0
+  if (!Number.isInteger(cameras) || cameras < 0 || cameras > MAX_CAMERAS) fail(`cameras must be 0 to ${MAX_CAMERAS}`)
+  if (cameras > 0 && !/^[0-9a-f]{40}$/.test(match.camera_token ?? '')) fail('the camera token is not valid')
   const agents = match.agents ?? []
   if (agents.length < 1 || agents.length > match.max_agents) fail(`a friends match has 1 to ${match.max_agents} agents, not ${agents.length}`)
   const names = new Set()
@@ -65,6 +70,7 @@ export function checkMatch (match) {
   for (const a of agents) {
     if (!/^[A-Za-z0-9_]{3,16}$/.test(a.mc_username)) fail(`"${a.mc_username}" is not a Minecraft name: 3 to 16 letters, digits or underscores`)
     if (names.has(a.mc_username.toLowerCase())) fail(`two agents are called ${a.mc_username}`)
+    if (cameraNames(match).some(n => n.toLowerCase() === a.mc_username.toLowerCase())) fail(`${a.mc_username} is a camera's name`)
     names.add(a.mc_username.toLowerCase())
     if (!/^[0-9a-f]{40}$/.test(a.token) || tokens.has(a.token)) fail(`the token of ${a.mc_username} is not valid`)
     tokens.add(a.token)
@@ -72,11 +78,18 @@ export function checkMatch (match) {
   return match
 }
 
+/** The accounts arena/spectator watches agents with: in spectator mode, invisible, never in the log. */
+export function cameraNames (match) {
+  const n = match.camera_token ? (match.cameras ?? 0) : 0
+  return Array.from({ length: n }, (_, i) => `cam${match.camera_token.slice(0, 8)}${i}`)
+}
+
 export function createMatch (names, options = {}) {
   const seed = options.seed ?? String(randomBytes(8).readBigInt64BE())
   const match = { ...DEFAULTS, ...options, seed: undefined }
   return checkMatch({
     ...match,
+    camera_token: match.cameras > 0 ? newToken() : undefined,
     match_id: 'm_friends_' + randomBytes(5).toString('hex'),
     version: pin.minecraft,
     created: new Date().toISOString(),
@@ -104,6 +117,7 @@ export function joinCard (match, agent) {
 
 export const paths = dir => ({
   config: join(dir, 'match.json'),
+  camera: join(dir, 'camera.json'),
   server: join(dir, 'server'),
   control: join(dir, 'server', 'control'),
   pregenDone: join(dir, 'server', 'pregen.done'),
@@ -156,7 +170,8 @@ export function pluginConfig (match) {
       auth_timeout_seconds: match.auth_timeout_seconds,
       anti_cheat: match.anti_cheat
     },
-    agents: match.agents.map(a => ({ agent_id: a.agent_id, mc_username: a.mc_username, token_sha256: sha256(a.token) }))
+    agents: match.agents.map(a => ({ agent_id: a.agent_id, mc_username: a.mc_username, token_sha256: sha256(a.token) })),
+    ...(cameraNames(match).length ? { observers: { names: cameraNames(match), token_sha256: sha256(match.camera_token) } } : {})
   }
 }
 
@@ -169,12 +184,13 @@ export async function writeServer (dir, match, { acceptEula, inContainer = false
     acceptEula,
     matchId: match.match_id,
     agents: match.agents.map(a => ({ agent_id: a.agent_id, mc_username: a.mc_username })),
+    whitelistOnly: cameraNames(match),
     properties: {
       'server-ip': inContainer ? '' : match.bind,
       'online-mode': match.online_mode,
       'level-seed': match.seed,
       difficulty: match.difficulty,
-      'max-players': match.max_agents,
+      'max-players': match.max_agents + cameraNames(match).length,
       'enforce-secure-profile': false,
       'allow-flight': !match.anti_cheat, // vanilla's only movement check; a frozen player can be in mid-air
       'hide-online-players': true,
@@ -184,6 +200,20 @@ export async function writeServer (dir, match, { acceptEula, inContainer = false
     }
   })
   writeWhole(join(p.server, 'plugins/ArenaReferee/config.yml'), JSON.stringify(pluginConfig(match), null, 2))
+  // For the camera (arena/spectator, with ARENA_CAM_FILES pointing here). It holds the camera token.
+  if (cameraNames(match).length) {
+    writeWhole(p.camera, JSON.stringify({
+      match_id: match.match_id,
+      host: match.bind,
+      port: match.port,
+      version: match.version,
+      names: cameraNames(match),
+      token: match.camera_token,
+      agents: match.agents.map(a => ({ agent_id: a.agent_id, mc_username: a.mc_username }))
+    }, null, 2) + '\n')
+  } else {
+    rmSync(p.camera, { force: true })
+  }
 }
 
 /** Generates the world in a server of its own, with only the pre-generation plugin. */
@@ -292,6 +322,7 @@ export async function play (dir, match, { acceptEula, inContainer = false, prope
   })
   const code = await new Promise(resolve => server.on('exit', resolve))
   rmSync(p.running, { force: true })
+  if (finished(dir, match)) rmSync(p.camera, { force: true }) // nothing left to watch
   if (code !== 0 && code !== null) log(`The server exited with code ${code}. Run the same command again to carry on.`)
   return existsSync(p.log(match)) ? results(dir, match, { log }) : null
 }

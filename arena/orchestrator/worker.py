@@ -6,10 +6,12 @@
 import argparse
 import asyncio
 from datetime import datetime, timezone
+import hashlib
 import json
 import os
 from pathlib import Path
 import secrets
+import shutil
 import subprocess
 import time
 import zipfile
@@ -18,7 +20,7 @@ from sqlalchemy import text
 
 from arena.control_client import ControlClient
 from arena.db.database import engine, ensure_match_and_partition
-from arena.ingestor.worker import run_ingestor
+from arena.ingestor.worker import run_ingestor, backfill
 from arena.runner.docker_runner import SealedRunner
 from arena.scoring import verify_log
 from arena.scoring.db_scorer import score_match_from_db
@@ -31,6 +33,24 @@ REDIS_HOST = os.environ.get("REDIS_HOST", "127.0.0.1")
 REDIS_PORT = int(os.environ.get("REDIS_PORT", "6379"))
 REDIS_PASSWORD = os.environ.get("REDIS_PASSWORD", "")
 SNAPSHOT_INTERVAL_S = int(os.environ.get("ARENA_SNAPSHOT_SECONDS", "1800"))
+# How often a crashed server is brought back before the match is given up as FAILED.
+MAX_RESTARTS = int(os.environ.get("ARENA_MAX_RESTARTS", "3"))
+# Spectator camera accounts per match (arena/spectator): at most this many agents watched at once.
+CAM_OBSERVERS = int(os.environ.get("ARENA_CAM_MAX", "4"))
+
+
+def camera_observers(spec: dict, count: int = CAM_OBSERVERS) -> dict | None:
+    """Accounts the spectator camera logs in with, or None. Never for a match with a Sealed agent: its
+    spectators are kept 2 minutes behind, and a live camera would undo that."""
+    if count <= 0 or any(a.get("division") == "sealed" for a in spec["agents"]):
+        return None
+    tag = secrets.token_hex(4)
+    return {"names": [f"cam{tag}{i}" for i in range(count)], "token": secrets.token_urlsafe(24)}
+
+
+def camera_file(match_id: str) -> Path:
+    """Where the camera service finds a match's observer accounts. Never served by the API."""
+    return RUNS_DIR / match_id / "camera.json"
 
 
 async def load_match_spec(match_id: str) -> dict:
@@ -81,6 +101,8 @@ def prepare_server_dir(
     hmac_secret: str,
     online_mode: bool,
     difficulty: str,
+    redis_enabled: bool = True,
+    observers: dict | None = None,
 ) -> Path:
     match_id = spec["match_id"]
     match_dir = RUNS_DIR / match_id
@@ -104,6 +126,7 @@ def prepare_server_dir(
         f"acceptEula: true,"
         f"matchId: {json.dumps(match_id)},"
         f"agents: {json.dumps(prep_agents)},"
+        f"whitelistOnly: {json.dumps(observers['names'] if observers else [])},"
         f"properties: {{"
         f"  difficulty: {json.dumps(difficulty)},"
         f"  'level-seed': {json.dumps(spec['seed'])},"
@@ -137,7 +160,7 @@ def prepare_server_dir(
             "log_dir: arena-logs",
             "mode: managed",
             "redis:",
-            "  enabled: true",
+            f"  enabled: {str(redis_enabled).lower()}",
             f"  host: {json.dumps(REDIS_HOST)}",
             f"  port: {REDIS_PORT}",
             f"  password: {json.dumps(REDIS_PASSWORD)}",
@@ -155,10 +178,32 @@ def prepare_server_dir(
             "  reconnect_cooldown_seconds: 10",
             "agents:",
             *agent_lines,
+            *(
+                [
+                    "observers:",
+                    f"  names: {json.dumps(observers['names'])}",
+                    f"  token_sha256: {hashlib.sha256(observers['token'].encode('utf-8')).hexdigest()}",
+                ]
+                if observers
+                else []
+            ),
             "",
         ]
     )
     (plugin_dir / "config.yml").write_text(config_yml, encoding="utf-8")
+    cam = camera_file(match_id)
+    if observers:
+        cam.write_text(json.dumps({
+            "match_id": match_id,
+            "host": "127.0.0.1",
+            "port": mc_port,
+            "version": spec.get("version") or "1.21.11",
+            "names": observers["names"],
+            "token": observers["token"],
+            "agents": [{"agent_id": a["agent_id"], "mc_username": a["mc_username"]} for a in spec["agents"]],
+        }, indent=2) + "\n", encoding="utf-8")
+    else:
+        cam.unlink(missing_ok=True)
     return server_dir
 
 
@@ -175,6 +220,75 @@ def take_world_snapshot(server_dir: Path, snap_dir: Path, seq: int) -> Path:
                 if path.is_file() and path.name != "session.lock":
                     zf.write(path, path.relative_to(server_dir))
     return archive
+
+
+def restore_world_snapshot(server_dir: Path, snap_dir: Path) -> Path | None:
+    """Puts the latest snapshot back in place of the worlds. Returns it, or None if there is none."""
+    snaps = sorted(snap_dir.glob("snap_seq*.zip"), key=lambda p: p.stat().st_mtime) if snap_dir.exists() else []
+    if not snaps:
+        return None
+    for folder_name in ("world", "world_nether", "world_the_end"):
+        shutil.rmtree(server_dir / folder_name, ignore_errors=True)
+    with zipfile.ZipFile(snaps[-1]) as zf:
+        zf.extractall(server_dir)
+    return snaps[-1]
+
+
+async def launch_paper(server_dir: Path, log_fp) -> asyncio.subprocess.Process:
+    """Starts a prepared server with its console on stdin (see console()) and its output in log_fp."""
+    script = (
+        f"import {{ launch }} from {json.dumps(SERVER_MJS.as_uri())};"
+        f"const child = launch({json.dumps(str(server_dir))});"
+        f"child.stdout.pipe(process.stdout);"
+        f"child.stderr.pipe(process.stderr);"
+        f"process.stdin.pipe(child.stdin);"
+        f"child.on('exit', code => process.exit(code ?? 0));"
+    )
+    return await asyncio.create_subprocess_exec(
+        "node", "--input-type=module", "-e", script,
+        stdin=asyncio.subprocess.PIPE, stdout=log_fp, stderr=log_fp,
+    )
+
+
+async def stop_paper(proc: asyncio.subprocess.Process, timeout_s: float = 60.0) -> int | None:
+    if proc.returncode is None:
+        await console(proc, "stop")
+        try:
+            await asyncio.wait_for(proc.wait(), timeout=timeout_s)
+        except TimeoutError:
+            proc.kill()
+            await proc.wait()
+    return proc.returncode
+
+
+async def console(proc: asyncio.subprocess.Process, line: str) -> None:
+    if proc.stdin and proc.returncode is None:
+        proc.stdin.write((line + "\n").encode("utf-8"))
+        await proc.stdin.drain()
+
+
+async def wait_for_log(log_file: Path, start: int, needle: str, timeout_s: float) -> bool:
+    deadline = time.monotonic() + timeout_s
+    while time.monotonic() < deadline:
+        with open(log_file, "rb") as fp:
+            fp.seek(start)
+            if needle.encode("utf-8") in fp.read():
+                return True
+        await asyncio.sleep(0.5)
+    return False
+
+
+async def consistent_snapshot(proc, log_file: Path, server_dir: Path, snap_dir: Path, seq: int) -> Path:
+    """Copies the worlds while the server is not writing them: saving off, everything flushed, copy, saving on."""
+    start = log_file.stat().st_size
+    await console(proc, "save-off")
+    await console(proc, "save-all flush")
+    try:
+        if not await wait_for_log(log_file, start, "Saved the game", 120):
+            print("[orchestrator] the server did not confirm the save; the snapshot may be incomplete")
+        return await asyncio.to_thread(take_world_snapshot, server_dir, snap_dir, seq)
+    finally:
+        await console(proc, "save-on")
 
 
 async def wait_for_control(ctrl: ControlClient, proc: asyncio.subprocess.Process, timeout_s: int = 120) -> dict:
@@ -201,7 +315,10 @@ async def orchestrate(
 ) -> dict:
     spec = await load_match_spec(match_id)
     hmac_secret = hmac_secret or os.environ.get("ARENA_CONTROL_SECRET") or secrets.token_hex(24)
-    server_dir = prepare_server_dir(spec, mc_port, control_port, hmac_secret, online_mode, difficulty)
+    observers = None if online_mode else camera_observers(spec)
+    server_dir = prepare_server_dir(
+        spec, mc_port, control_port, hmac_secret, online_mode, difficulty, observers=observers
+    )
     snap_dir = RUNS_DIR / match_id / "snapshots"
     log_file = RUNS_DIR / match_id / "server.log"
 
@@ -216,15 +333,22 @@ async def orchestrate(
         f"child.on('exit', code => process.exit(code ?? 0));"
     )
     log_fp = open(log_file, "ab")
-    proc = await asyncio.create_subprocess_exec(
-        "node",
-        "--input-type=module",
-        "-e",
-        launch_script,
-        stdin=asyncio.subprocess.PIPE,
-        stdout=log_fp,
-        stderr=log_fp,
-    )
+
+    async def start_server() -> asyncio.subprocess.Process:
+        return await asyncio.create_subprocess_exec(
+            "node",
+            "--input-type=module",
+            "-e",
+            launch_script,
+            stdin=asyncio.subprocess.PIPE,
+            stdout=log_fp,
+            stderr=log_fp,
+        )
+
+    proc = await start_server()
+    started_at = time.time()
+    restarts = 0
+    final_path = server_dir / "arena-logs" / f"{match_id}.final.json"
 
     ctrl = ControlClient(base_url=f"http://127.0.0.1:{control_port}", secret=hmac_secret)
     sealed_runner: SealedRunner | None = None
@@ -289,11 +413,37 @@ async def orchestrate(
             await conn.execute(text("UPDATE matches SET state = 'COUNTDOWN' WHERE id = :mid"), {"mid": match_id})
 
         last_snap = time.monotonic()
-        while proc.returncode is None:
+        phase = "COUNTDOWN"
+        while True:
             await asyncio.sleep(3.0)
+            if proc.returncode is not None:
+                # At the end of a match the plugin closes the log, writes final.json and stops the server
+                # itself, often before this loop has seen the ENDED phase. That is not a crash.
+                if phase == "ENDED" or (final_path.is_file() and final_path.stat().st_mtime >= started_at - 1):
+                    break
+                # A crash. The plugin resumes the match from its own log; the world comes back from the
+                # last snapshot. What happened in between is lost, and the log says so (log.resumed).
+                if restarts >= MAX_RESTARTS:
+                    async with engine.begin() as conn:
+                        await conn.execute(text("UPDATE matches SET state = 'FAILED' WHERE id = :mid"), {"mid": match_id})
+                    raise RuntimeError(f"Paper crashed {restarts + 1} times (last exit code {proc.returncode}); match FAILED")
+                restarts += 1
+                restored = await asyncio.to_thread(restore_world_snapshot, server_dir, snap_dir)
+                print(f"[orchestrator] Paper exited with {proc.returncode}; restart {restarts}/{MAX_RESTARTS}, "
+                      + (f"world restored from {restored.name}" if restored else "no snapshot yet, world as saved"))
+                async with engine.begin() as conn:
+                    await conn.execute(
+                        text("INSERT INTO audit_log (actor, action, target) VALUES ('orchestrator', 'server.restarted', :t)"),
+                        {"t": f"{match_id}:{restarts}:{restored.name if restored else 'no-snapshot'}"},
+                    )
+                proc = await start_server()
+                started_at = time.time()
+                await wait_for_control(ctrl, proc)
+                continue
             try:
                 st = await ctrl.status()
-                if st.get("phase") == "ENDED":
+                phase = st.get("phase") or phase
+                if phase == "ENDED":
                     break
             except Exception:
                 pass
@@ -307,11 +457,13 @@ async def orchestrate(
                             {"mid": match_id},
                         )
                     ).scalar_one()
-                await asyncio.to_thread(take_world_snapshot, server_dir, snap_dir, int(seq))
+                await consistent_snapshot(proc, log_file, server_dir, snap_dir, int(seq))
 
         await asyncio.wait_for(proc.wait(), timeout=90.0)
         await asyncio.wait_for(ingestor_task, timeout=30.0)
     finally:
+        # The camera has nothing left to watch.
+        camera_file(match_id).unlink(missing_ok=True)
         if sealed_runner is not None:
             try:
                 await sealed_runner.cleanup()
@@ -335,6 +487,12 @@ async def orchestrate(
     published = json.loads(final_path.read_text(encoding="utf-8"))
     if published["final_hash"] != final_hash:
         raise RuntimeError("Final log hash mismatch after server stop")
+
+    # Whatever Redis dropped or the ingestor missed comes from the verified log file, so the results
+    # below are computed from every event.
+    filled = await backfill(match_id, jsonl_path)
+    if filled["added"]:
+        print(f"[orchestrator] {filled['added']} events missing from the database were restored from the log")
 
     results = await score_match_from_db(match_id)
     async with engine.begin() as conn:

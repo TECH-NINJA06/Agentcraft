@@ -183,13 +183,24 @@ final class ManagedMode implements Listener, AutoCloseable {
                 .filter(p -> referee.agents().isAgent(p))
                 .map(p -> referee.agents().idOf(p.getUniqueId()))
                 .toList();
+        // Server health, for the operator and the load test. Read on the server thread (ControlServer).
+        int chunks = 0;
+        for (World w : Bukkit.getWorlds()) {
+            chunks += w.getLoadedChunks().length;
+        }
+        Runtime rt = Runtime.getRuntime();
         return Json.of(
                 "match_id", referee.matchId(),
                 "phase", clock.phase().name(),
                 "tick", referee.tick(),
                 "elapsed_ms", clock.elapsedMs(),
                 "verified_kills", verifiedKills,
-                "online_agents", online);
+                "online_agents", online,
+                "tps_1m", Math.round(Bukkit.getTPS()[0] * 100) / 100.0,
+                "mspt", Math.round(Bukkit.getAverageTickTime() * 100) / 100.0,
+                "loaded_chunks", chunks,
+                "heap_used_mb", (rt.totalMemory() - rt.freeMemory()) >> 20,
+                "heap_max_mb", rt.maxMemory() >> 20);
     }
 
     @EventHandler(priority = EventPriority.MONITOR)

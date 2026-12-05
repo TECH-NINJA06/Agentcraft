@@ -94,10 +94,10 @@ public final class Telemetry implements Listener {
         }
     }
 
-    /** Only registered agents may play, whatever the whitelist says. */
+    /** Only registered agents may play, whatever the whitelist says. The platform's cameras only watch. */
     @EventHandler(priority = EventPriority.HIGHEST)
     public void onPreLogin(AsyncPlayerPreLoginEvent e) {
-        if (!referee.agents().isAgent(e.getUniqueId())) {
+        if (!referee.agents().isAgent(e.getUniqueId()) && !referee.isObserver(e.getUniqueId())) {
             referee.emit("rule.violation", null, Json.of(
                     "rule", "unregistered_login", "mc_uuid", e.getUniqueId().toString(), "name", e.getName()));
             e.disallow(AsyncPlayerPreLoginEvent.Result.KICK_WHITELIST,

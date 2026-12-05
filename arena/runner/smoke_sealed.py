@@ -108,7 +108,14 @@ async def run_smoke() -> None:
                     "name": agent_name,
                     "division": "sealed",
                     "image_ref": REF_IMAGE,
-                }
+                },
+                # A second agent, only to check that the two cannot reach each other.
+                {
+                    "agent_id": agent_id + "_rival",
+                    "name": agent_name + "-rival",
+                    "division": "sealed",
+                    "image_ref": REF_IMAGE,
+                },
             ],
             extra_env={
                 "ARENA_SKIP_MC": "1",
@@ -118,8 +125,9 @@ async def run_smoke() -> None:
                 "ARENA_HOLD_OPEN_S": "20",
             },
         )
-        assert len(launched) == 1
+        assert len(launched) == 2
         cname = launched[0]["container_name"]
+        rival = launched[1]["container_name"]
         print(f"Launched container={cname} digest={launched[0]['image_digest'][:28]}...")
 
         # Wait for the agent to complete 2 tool-calling steps against the proxy
@@ -148,6 +156,35 @@ async def run_smoke() -> None:
         )
         assert code_pg != 0, "SECURITY FAIL: container reached non-bridged port 5433"
         print("Port isolation OK: arena-gateway:5433 refused")
+
+        # 2b. Verify sealed agents cannot reach each other: the rival's address does not even route.
+        # A refused connection would mean the packets got there; a timeout means they did not.
+        _, rival_ip, _ = await _run_docker(
+            "inspect", "--format", "{{range .NetworkSettings.Networks}}{{.IPAddress}} {{end}}", rival
+        )
+        rival_ip = rival_ip.split()[0]
+        code_peer, out_peer, _ = await _run_docker(
+            "exec",
+            cname,
+            "node",
+            "-e",
+            f"const net=require('net');const s=net.connect(25565,'{rival_ip}',()=>{{console.log('connected');process.exit(0)}});"
+            "s.on('error',e=>{console.log(e.code);process.exit(e.code==='ECONNREFUSED'?0:1)});"
+            "setTimeout(()=>{console.log('timeout');process.exit(1)},2500);",
+            check=False,
+        )
+        assert code_peer != 0, f"SECURITY FAIL: one sealed agent reached another at {rival_ip} ({out_peer})"
+        print(f"Agent isolation OK: the rival at {rival_ip} is unreachable ({out_peer.strip()})")
+        code_gw, out_gw, _ = await _run_docker(
+            "exec",
+            cname,
+            "node",
+            "-e",
+            "const net=require('net');const s=net.connect(8003,'arena-gateway',()=>process.exit(0));s.on('error',()=>process.exit(1));setTimeout(()=>process.exit(1),2500);",
+            check=False,
+        )
+        assert code_gw == 0, "the bridge itself must stay reachable"
+        print("Bridge OK: arena-gateway:8003 reachable")
 
         # 3. Verify metered inference proxy recorded the container's calls in Postgres
         after_count = await _usage_count(match_id, agent_id)

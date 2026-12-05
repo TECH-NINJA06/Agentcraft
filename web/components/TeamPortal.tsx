@@ -193,7 +193,12 @@ export function TeamPortal() {
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
-      flash("ok", `Agent ${agentId} marked as verified.`);
+      flash(
+        "ok",
+        data.status === "verifying"
+          ? `Agent ${agentId}: smoke test queued. The image runs against a dev server for 60 seconds; refresh in a few minutes.`
+          : `Agent ${agentId} is ${data.status}.`,
+      );
       await loadWorkspace(token);
     } catch (err) {
       flash("err", err instanceof Error ? err.message : String(err));
@@ -563,15 +568,29 @@ export function TeamPortal() {
                       className={`rounded px-2 py-0.5 text-[10px] font-semibold uppercase ${
                         a.status === "verified"
                           ? "bg-emerald-500/20 text-emerald-300"
-                          : "bg-zinc-800 text-zinc-300"
+                          : a.status === "failed"
+                            ? "bg-red-500/20 text-red-300"
+                            : a.status === "verifying"
+                              ? "bg-amber-500/20 text-amber-300"
+                              : "bg-zinc-800 text-zinc-300"
                       }`}
                     >
                       {a.status ?? "registered"}
                     </span>
+                    {a.verify_report && !a.verify_report.passed && (
+                      <details className="mt-1 max-w-xs text-[10px] text-zinc-400">
+                        <summary className="cursor-pointer">{a.verify_report.reason}</summary>
+                        {a.verify_report.log_tail && a.verify_report.log_tail.length > 0 && (
+                          <pre className="mt-1 max-h-40 overflow-auto whitespace-pre-wrap rounded bg-zinc-950 p-2 font-mono">
+                            {a.verify_report.log_tail.join("\n")}
+                          </pre>
+                        )}
+                      </details>
+                    )}
                   </td>
                   <td className="py-2.5 text-right">
                     <div className="flex justify-end gap-2">
-                      {a.status !== "verified" && (
+                      {a.status !== "verified" && a.status !== "verifying" && (
                         <button
                           onClick={() => handleVerifyAgent(a.id)}
                           className="rounded border border-zinc-700 bg-zinc-900 px-2.5 py-1 text-[11px] text-zinc-200 hover:bg-zinc-800"

@@ -7,7 +7,7 @@ import time
 from fastapi import WebSocket
 from redis.asyncio import Redis
 
-from arena.gateway.state import MatchState, hydrate_match_state
+from arena.gateway.state import MatchState, hydrate_match_state, release_due
 
 REDIS_URL = os.environ.get("REDIS_URL", "redis://127.0.0.1:6379/0")
 BROADCAST_INTERVAL_S = float(os.environ.get("ARENA_GATEWAY_INTERVAL_S", "1.0"))
@@ -74,7 +74,9 @@ class MatchHub:
                 msg = await self._pubsub.get_message(timeout=1.0)
                 if msg and msg.get("type") == "message":
                     event = json.loads(msg["data"])
-                    if self.state and self.state.apply(event):
+                    if self.state and self.state.delay_s:
+                        self.state.held.append(event)  # shown once it is old enough
+                    elif self.state and self.state.apply(event):
                         self._dirty = True
             except asyncio.CancelledError:
                 break
@@ -92,6 +94,8 @@ class MatchHub:
                 await asyncio.sleep(BROADCAST_INTERVAL_S)
             except asyncio.CancelledError:
                 break
+            if self.state is not None and release_due(self.state):
+                self._dirty = True
             if not self.clients or self.state is None:
                 continue
 

@@ -193,6 +193,18 @@ export interface PortalAgent {
   model_declared: string | null;
   image_ref: string | null;
   status: string | null;
+  verify_report?: AgentVerifyReport | null;
+}
+
+/** What the 60-second smoke test behind "Verify" found (Sealed agents). */
+export interface AgentVerifyReport {
+  passed: boolean;
+  platform_error?: boolean;
+  reason: string;
+  image_digest?: string | null;
+  checks?: Array<{ name: string; ok: boolean; detail: string }>;
+  log_tail?: string[];
+  finished_at?: string | null;
 }
 
 export interface PortalMatch {
@@ -218,6 +230,7 @@ export interface TournamentSummary {
   version: string;
   seed_hash: string;
   starts_at: string | null;
+  season?: string | null;
 }
 
 export interface MatchConnectionInfo {
@@ -332,4 +345,26 @@ export interface AntiCheatSummary {
     max_vl: number;
     setbacks: number;
   }>;
+}
+/** GET /v1/matches/{id}/map/meta. "version" changes whenever the image does (null: nothing explored yet). */
+export interface MapLayer {
+  radius: number;
+  step: number;
+  size: number;
+  version: string | null;
+}
+
+export interface MapMeta {
+  match_id: string;
+  available: boolean;
+  mode: "full" | "explored";
+  delay_s: number;
+  dimensions: Partial<Record<"overworld" | "nether" | "the_end", MapLayer>>;
+}
+
+/** GET /v1/matches/{id}/camera */
+export interface CameraAvailability {
+  available: boolean;
+  reason: "sealed" | "not_running" | null;
+  url: string | null;
 }

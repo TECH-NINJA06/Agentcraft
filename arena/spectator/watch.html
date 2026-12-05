@@ -1,0 +1,81 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Agent camera</title>
+    <!-- The viewer's script, textures and worker are shared by every camera. Links below use absolute paths. -->
+    <base href="/viewer/" />
+    <style>
+      html { overflow: hidden; }
+      html, body { height: 100%; margin: 0; padding: 0; background: #09090b; font-family: ui-sans-serif, system-ui, sans-serif; }
+      canvas { height: 100%; width: 100%; font-size: 0; margin: 0; padding: 0; display: block; }
+      #bar {
+        position: fixed; top: 10px; left: 10px; z-index: 2; display: flex; gap: 8px; align-items: center;
+        background: rgba(9, 9, 11, 0.72); color: #e4e4e7; font-size: 12px; padding: 6px 10px; border-radius: 8px;
+        border: 1px solid #27272a;
+      }
+      #dot { width: 8px; height: 8px; border-radius: 50%; background: #71717a; }
+      #dot.watching { background: #ef4444; box-shadow: 0 0 6px #ef4444; }
+      #bar a { color: #a1a1aa; text-decoration: none; padding: 2px 6px; border-radius: 5px; }
+      #bar a.on { background: #059669; color: #fff; }
+      #msg {
+        position: fixed; inset: 0; z-index: 1; display: flex; align-items: center; justify-content: center;
+        color: #d4d4d8; font-size: 14px; text-align: center; padding: 24px; pointer-events: none;
+      }
+      #msg.hidden { display: none; }
+      #msg div { background: rgba(9, 9, 11, 0.8); padding: 14px 18px; border-radius: 10px; border: 1px solid #27272a; max-width: 420px; }
+      #msg button { pointer-events: auto; margin-top: 10px; background: #27272a; color: #e4e4e7; border: 0; padding: 6px 12px; border-radius: 6px; cursor: pointer; }
+    </style>
+  </head>
+  <body>
+    <div id="bar">
+      <span id="dot"></span>
+      <strong id="agent"></strong>
+      <span id="dim"></span>
+      <a id="first">First person</a>
+      <a id="third">Third person</a>
+    </div>
+    <div id="msg"><div><span id="msgtext">Starting the camera…</span><br /><button id="retry" hidden>Try again</button></div></div>
+    <script>
+      ;(function () {
+        // /cam/<match>/<agent>/<mode>/
+        var parts = location.pathname.split('/')
+        var match = decodeURIComponent(parts[2] || ''), agent = decodeURIComponent(parts[3] || ''), mode = parts[4]
+        var base = '/cam/' + encodeURIComponent(match) + '/' + encodeURIComponent(agent) + '/'
+        document.getElementById('agent').textContent = agent
+        // Inside the dashboard, its own panel names the agent and switches the view.
+        if (window.self !== window.top) document.getElementById('bar').style.display = 'none'
+        ;['first', 'third'].forEach(function (m) {
+          var a = document.getElementById(m)
+          a.href = base + m + '/'
+          if (m === mode) a.className = 'on'
+        })
+        var msg = document.getElementById('msg'), text = document.getElementById('msgtext'), retry = document.getElementById('retry')
+        retry.onclick = function () { location.reload() }
+        var DIMS = { 'minecraft:overworld': 'Overworld', 'minecraft:the_nether': 'Nether', 'minecraft:the_end': 'The End' }
+        function show (s, canRetry) {
+          text.textContent = s
+          retry.hidden = !canRetry
+          msg.className = s ? '' : 'hidden'
+        }
+        function poll () {
+          fetch(base + mode + '/status', { cache: 'no-store' })
+            .then(function (r) { return r.json() })
+            .then(function (st) {
+              document.getElementById('dot').className = st.state === 'watching' ? 'watching' : ''
+              document.getElementById('dim').textContent = DIMS[st.dimension] || ''
+              if (st.state === 'watching') show('')
+              else if (st.state === 'waiting') show('Waiting for ' + agent + ' (offline, dead, or changing dimension)…')
+              else if (st.state === 'connecting' || st.state === 'idle') show('Starting the camera…')
+              else if (st.state === 'unavailable') show(st.detail || 'The camera is off.', true)
+              else show('The camera stopped.', true)
+            })
+            .catch(function () { show('The camera service is not reachable.', true) })
+        }
+        poll()
+        setInterval(poll, 2000)
+      })()
+    </script>
+    <script src="index.js"></script>
+  </body>
+</html>

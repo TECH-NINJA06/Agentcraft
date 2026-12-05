@@ -6,7 +6,8 @@ const MC_VERSION = process.env.ARENA_MC_VERSION || "1.21.11";
 const AGENT_NAME = process.env.ARENA_AGENT_NAME || "SealedRefBot";
 const OPENAI_BASE_URL = (process.env.OPENAI_BASE_URL || "http://arena-gateway:8003/v1").replace(/\/$/, "");
 const OPENAI_API_KEY = process.env.OPENAI_API_KEY || "";
-const MODEL = process.env.ARENA_SEALED_MODEL || "ollama/llama3";
+// The planner sends tools; Ollama's llama3 rejects tool calls ("does not support tools"), qwen3.5 takes them.
+const MODEL = process.env.ARENA_SEALED_MODEL || "ollama/qwen3.5:4b";
 const SKIP_MC = process.env.ARENA_SKIP_MC === "1";
 const MAX_STEPS = Number(process.env.ARENA_MAX_STEPS || 0);
 const STEP_INTERVAL_MS = Number(process.env.ARENA_STEP_INTERVAL_MS || 5000);

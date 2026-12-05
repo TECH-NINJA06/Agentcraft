@@ -33,6 +33,7 @@ public final class RefereePlugin extends JavaPlugin implements Listener {
     private String matchId;
     private RedisStreamSink redis;
     private ManagedMode managed;
+    private volatile CameraObservers observers;
     /** Our own counter: it continues across restarts and changes exactly once per server tick. */
     private volatile int tick;
 
@@ -42,6 +43,12 @@ public final class RefereePlugin extends JavaPlugin implements Listener {
 
     DragonReferee dragons() {
         return dragons;
+    }
+
+    /** One of the platform's camera accounts: not a player, never in the log. */
+    boolean isObserver(java.util.UUID id) {
+        CameraObservers o = observers;
+        return o != null && o.isObserver(id);
     }
 
     @Override
@@ -111,6 +118,10 @@ public final class RefereePlugin extends JavaPlugin implements Listener {
         telemetry.start();
         FriendsMode.installIfConfigured(this);
         managed = ManagedMode.installIfConfigured(this);
+        observers = CameraObservers.installIfConfigured(this);
+        if (getConfig().getBoolean("map.enabled", true)) {
+            BiomeMapRenderer.start(this, logDir);
+        }
         getLogger().info("Match " + matchId + ", " + agents.size() + " agents, log in " + logDir.toAbsolutePath());
     }
 

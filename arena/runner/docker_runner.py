@@ -18,6 +18,8 @@ DEFAULT_PROXY_PORT = int(os.environ.get("ARENA_PROXY_PORT", "8003"))
 DEFAULT_CPUS = os.environ.get("ARENA_SEALED_CPUS", "2.0")
 DEFAULT_MEMORY = os.environ.get("ARENA_SEALED_MEMORY", "2g")
 DEFAULT_PIDS_LIMIT = int(os.environ.get("ARENA_SEALED_PIDS", "128"))
+# e.g. "runsc" for gVisor, where the host has it installed (Linux only). Empty: Docker's default runtime.
+SANDBOX_RUNTIME = os.environ.get("ARENA_SEALED_RUNTIME", "")
 
 # Lightweight dual-port TCP forwarder executed inside the dual-homed bridge container.
 BRIDGE_SCRIPT = r"""
@@ -115,6 +117,15 @@ async def resolve_image_digest(image_ref: str) -> str:
     return repo_digests[0] if repo_digests else img_id
 
 
+def _pinned(image_ref: str, digest: str) -> str:
+    """image@sha256:... from a repo digest ("repo@sha256:..."), or the local image id ("sha256:...")."""
+    if "@sha256:" in digest:
+        return digest
+    if digest.startswith("sha256:"):
+        return digest
+    return image_ref
+
+
 @dataclass
 class SealedContainerHandle:
     agent_id: str
@@ -162,6 +173,10 @@ class SealedRunner:
     def network_name(self) -> str:
         return f"arena-sealed-{_safe_slug(self.match_id)}"
 
+    def agent_network(self, agent_id: str) -> str:
+        """One internal network per agent, shared only with the bridge: agents cannot reach each other."""
+        return f"arena-sealed-{_safe_slug(self.match_id)}-{_safe_slug(agent_id)}"
+
     @property
     def bridge_name(self) -> str:
         return f"arena-bridge-{_safe_slug(self.match_id)}"
@@ -175,18 +190,7 @@ class SealedRunner:
         await _run_docker("rm", "-f", self.bridge_name, check=False)
         await _run_docker("network", "rm", self.network_name, check=False)
 
-        # --internal strips the external gateway so sealed containers have zero internet egress.
-        await _run_docker(
-            "network",
-            "create",
-            "--driver",
-            "bridge",
-            "--internal",
-            "--label",
-            f"agentcraft.match_id={self.match_id}",
-            self.network_name,
-        )
-        self._network_created = True
+        self._network_created = True  # networks are made per agent, see attach_agent_network
 
         encoded_bridge = base64.b64encode(BRIDGE_SCRIPT.encode("utf-8")).decode("ascii")
         await _run_docker(
@@ -224,17 +228,21 @@ class SealedRunner:
         )
         self._bridge_started = True
 
-        # Attach bridge to the --internal network under the stable alias `arena-gateway`.
-        await _run_docker(
-            "network",
-            "connect",
-            "--alias",
-            "arena-gateway",
-            self.network_name,
-            self.bridge_name,
-        )
         # Brief pause so Python inside the bridge finishes binding 25565 and 8003
         await asyncio.sleep(0.6)
+
+    async def attach_agent_network(self, agent_id: str) -> str:
+        """--internal strips the external gateway, so the agent has no internet. The bridge joins under the
+        alias arena-gateway and is the only other member."""
+        name = self.agent_network(agent_id)
+        await _run_docker("network", "rm", name, check=False)
+        await _run_docker(
+            "network", "create", "--driver", "bridge", "--internal",
+            "--label", f"agentcraft.match_id={self.match_id}", "--label", f"agentcraft.agent_id={agent_id}",
+            name,
+        )
+        await _run_docker("network", "connect", "--alias", "arena-gateway", name, self.bridge_name)
+        return name
 
     async def launch_agents(
         self,
@@ -265,6 +273,7 @@ class SealedRunner:
 
             cname = f"arena-agent-{_safe_slug(self.match_id)}-{_safe_slug(agent_id)}"
             await _run_docker("rm", "-f", cname, check=False)
+            network = await self.attach_agent_network(agent_id)
 
             env_map = {
                 "ARENA_MATCH_ID": self.match_id,
@@ -276,6 +285,14 @@ class SealedRunner:
                 "OPENAI_BASE_URL": "http://arena-gateway:8003/v1",
                 "OPENAI_API_KEY": claim["token"],
                 "ARENA_PROXY_URL": "http://arena-gateway:8003/v1",
+                # The names the spec's container contract promises participants.
+                "MC_HOST": "arena-gateway",
+                "MC_PORT": "25565",
+                "MC_VERSION": self.mc_version,
+                "MC_USERNAME": agent.get("mc_username") or agent_name,
+                "MATCH_ID": self.match_id,
+                "INFERENCE_PROXY_URL": "http://arena-gateway:8003/v1",
+                "INFERENCE_KEY": claim["token"],
                 "HOME": "/tmp",
             }
             if extra_env:
@@ -287,7 +304,7 @@ class SealedRunner:
                 "--name",
                 cname,
                 "--network",
-                self.network_name,
+                network,
                 "--label",
                 f"agentcraft.match_id={self.match_id}",
                 "--label",
@@ -308,9 +325,12 @@ class SealedRunner:
                 "--cap-drop=ALL",
                 "--security-opt=no-new-privileges",
             ]
+            if SANDBOX_RUNTIME:
+                cmd.append(f"--runtime={SANDBOX_RUNTIME}")
             for k, v in env_map.items():
                 cmd.extend(["-e", f"{k}={v}"])
-            cmd.append(image_ref)
+            # The image that was checked, not whatever the tag points to by now.
+            cmd.append(_pinned(image_ref, digest))
 
             _, cid, _ = await _run_docker(*cmd)
             log_path = self.agents_log_dir / f"{agent_id}.log"
@@ -374,7 +394,12 @@ class SealedRunner:
             self._bridge_started = False
 
         if self._network_created:
-            await _run_docker("network", "rm", self.network_name, check=False)
+            _, nets, _ = await _run_docker(
+                "network", "ls", "--filter", f"label=agentcraft.match_id={self.match_id}", "--format", "{{.Name}}",
+                check=False,
+            )
+            for name in [n for n in nets.splitlines() if n.strip()]:
+                await _run_docker("network", "rm", name.strip(), check=False)
             self._network_created = False
 
         try:

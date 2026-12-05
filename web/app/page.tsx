@@ -3,10 +3,20 @@ import { Suspense } from "react";
 import { API_URL } from "@/lib/api";
 import { LeaderboardRow, MatchSummary } from "@/lib/types";
 
-async function OverviewContent() {
+async function OverviewContent({
+  searchParams,
+}: {
+  searchParams: PageProps<"/">["searchParams"];
+}) {
+  // ?season=S1 shows one season's standings; without it, every published match counts.
+  const { season: seasonParam } = await searchParams;
+  const season = typeof seasonParam === "string" && seasonParam.trim() ? seasonParam.trim() : null;
   const [matchesRes, lbRes] = await Promise.all([
     fetch(`${API_URL}/v1/matches`, { cache: "no-store" }),
-    fetch(`${API_URL}/v1/leaderboard`, { cache: "no-store" }),
+    fetch(
+      `${API_URL}/v1/leaderboard${season ? `?season=${encodeURIComponent(season)}` : ""}`,
+      { cache: "no-store" },
+    ),
   ]);
   const matches: MatchSummary[] = matchesRes.ok
     ? (await matchesRes.json()).matches
@@ -50,7 +60,7 @@ async function OverviewContent() {
 
       <section className="space-y-3">
         <h2 className="text-sm font-semibold uppercase tracking-wider text-zinc-300">
-          Season Leaderboard (Published Matches)
+          {season ? `Season ${season} Leaderboard` : "All-Time Leaderboard"} (Published Matches)
         </h2>
         <div className="overflow-x-auto rounded-xl border border-zinc-800 bg-zinc-950 p-4">
           <table className="w-full text-left text-sm">
@@ -97,7 +107,7 @@ async function OverviewContent() {
   );
 }
 
-export default function HomePage() {
+export default function HomePage(props: PageProps<"/">) {
   return (
     <main className="mx-auto max-w-6xl space-y-8 p-6 text-zinc-100">
       <header className="flex flex-wrap items-center justify-between gap-4 border-b border-zinc-800 pb-4">
@@ -128,7 +138,7 @@ export default function HomePage() {
       <Suspense
         fallback={<p className="text-sm text-zinc-500">Loading matches...</p>}
       >
-        <OverviewContent />
+        <OverviewContent searchParams={props.searchParams} />
       </Suspense>
     </main>
   );

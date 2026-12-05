@@ -37,6 +37,8 @@ class TournamentCreateIn(BaseModel):
     rules_json: dict = Field(default_factory=dict)
     starts_at: datetime | None = None
     max_duration_hours: int = 72
+    # Groups tournaments for the season leaderboard (GET /v1/leaderboard?season=), e.g. "S1".
+    season: str | None = Field(default=None, max_length=40)
 
 
 class TournamentEntryIn(BaseModel):

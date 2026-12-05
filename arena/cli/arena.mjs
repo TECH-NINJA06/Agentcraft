@@ -16,6 +16,7 @@ const HELP = `arena friends init --agents <name,name,...> [options]   create a m
     --difficulty <d>      easy, normal or hard (default ${DEFAULTS.difficulty})
     --seed <text>         default random
     --radius <blocks>     pre-generated area (default ${DEFAULTS.pregen.overworld}, 0 for none)
+    --cameras <n>         agents that can be watched at once with arena/spectator (default ${DEFAULTS.cameras}, 0 for none)
     --force               set an existing match aside and make a new one
 arena friends start --accept-eula [--docker]   run the match; carries on if it was interrupted
 arena friends start --now                      start a waiting match without the missing agents
@@ -37,6 +38,7 @@ const { values: o, positionals } = parseArgs({
     difficulty: { type: 'string' },
     seed: { type: 'string' },
     radius: { type: 'string' },
+    cameras: { type: 'string' },
     dir: { type: 'string' },
     force: { type: 'boolean' },
     now: { type: 'boolean' },
@@ -107,6 +109,7 @@ const commands = {
       ...(o.hours ? { duration_minutes: number('hours', o.hours) * 60 } : {}),
       ...(o.difficulty ? { difficulty: o.difficulty } : {}),
       ...(o.seed ? { seed: o.seed } : {}),
+      ...(o.cameras !== undefined ? { cameras: number('cameras', o.cameras) } : {}),
       pregen: { overworld: radius, nether: Math.min(radius, Math.round(radius / 5)) }
     })
     saveMatch(dir, match)
@@ -114,6 +117,10 @@ const commands = {
     console.log(`Seed hash ${match.seed_hash} (the seed itself is shown with the results)\n`)
     commands.cards()
     if (match.bind === '127.0.0.1') console.log('\nOnly this computer can join. For friends elsewhere, use --bind with your Tailscale or ZeroTier address.')
+    if (match.cameras > 0) {
+      console.log(`\nTo watch an agent: in arena/spectator set ARENA_CAM_FILES=${resolve(paths(dir).camera)} and an empty ARENA_PUBLIC_API,`)
+      console.log(`run npm start, then open http://127.0.0.1:8004/cam/${match.match_id}/<agent id>/third/ (or /first/).`)
+    }
     console.log('\nNext: arena friends start --accept-eula')
     return 0
   },

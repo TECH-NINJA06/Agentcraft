@@ -82,18 +82,30 @@ async def score_match_from_db(match_id: str) -> dict:
             )
 
         if computed["disputes"]:
-            await conn.execute(
-                text("UPDATE matches SET state = 'DISPUTED' WHERE id = :match_id"),
-                {"match_id": match_id},
-            )
             for d in computed["disputes"]:
+                # Scoring runs again after every resolved dispute; the referee raises each problem once.
                 await conn.execute(
                     text(
                         "INSERT INTO disputes (match_id, opened_by, reason, status) "
-                        "VALUES (:match_id, 'referee', :reason, 'open')"
+                        "SELECT :match_id, 'referee', :reason, 'open' WHERE NOT EXISTS ("
+                        "SELECT 1 FROM disputes WHERE match_id = :match_id AND opened_by = 'referee' AND reason = :reason)"
                     ),
                     {"match_id": match_id, "reason": f"tick {d['kill_tick']}: {d['reason']}"},
                 )
+            # A disputed kill does not count until reviewed. Once every dispute is resolved or dismissed
+            # the match is no longer waiting on anyone, so rescoring must not send it back to DISPUTED.
+            still_open = (
+                await conn.execute(
+                    text("SELECT COUNT(*) FROM disputes WHERE match_id = :match_id AND LOWER(status) = 'open'"),
+                    {"match_id": match_id},
+                )
+            ).scalar_one()
+            if still_open:
+                await conn.execute(
+                    text("UPDATE matches SET state = 'DISPUTED' WHERE id = :match_id"),
+                    {"match_id": match_id},
+                )
+        computed["open_disputes"] = int(still_open) if computed["disputes"] else 0
 
     return computed
 

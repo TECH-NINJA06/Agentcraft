@@ -1,7 +1,9 @@
 import { NextRequest, NextResponse } from "next/server";
 
 const ADMIN_API_URL = process.env.ARENA_ADMIN_API_URL ?? "http://127.0.0.1:8001";
-const SERVER_ADMIN_TOKEN = process.env.ARENA_ADMIN_TOKEN ?? "";
+
+// Only ever forwards the token the operator typed in. The server's own token is never added here:
+// that would give admin rights to anyone who can open this website.
 
 async function proxy(
   req: NextRequest,
@@ -11,7 +13,10 @@ async function proxy(
   const search = req.nextUrl.search;
   const target = `${ADMIN_API_URL}/v1/admin/${path.join("/")}${search}`;
 
-  const token = req.headers.get("x-admin-token") || SERVER_ADMIN_TOKEN;
+  const token = req.headers.get("x-admin-token");
+  if (!token) {
+    return NextResponse.json({ detail: "admin token required" }, { status: 401 });
+  }
   const headers: Record<string, string> = {
     "X-Admin-Token": token,
   };

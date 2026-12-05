@@ -43,6 +43,7 @@ export function AdminConsole() {
   const [tourVersion, setTourVersion] = useState("1.21.11");
   const [tourSeed, setTourSeed] = useState("");
   const [tourHours, setTourHours] = useState(6);
+  const [tourSeason, setTourSeason] = useState("");
 
   // Schedule match form
   const [matchTourId, setMatchTourId] = useState("");
@@ -218,6 +219,7 @@ export function AdminConsole() {
           version: tourVersion.trim() || "1.21.11",
           seed: tourSeed.trim(),
           max_duration_hours: tourHours,
+          season: tourSeason.trim() || null,
           rules_json: {},
         }),
       });
@@ -341,8 +343,8 @@ export function AdminConsole() {
           </h1>
           <p className="mt-1 text-sm text-zinc-400">
             Enter the server&apos;s{" "}
-            <code className="text-zinc-300">ARENA_ADMIN_TOKEN</code> (or set it
-            in <code className="text-zinc-300">web/.env.local</code>).
+            <code className="text-zinc-300">ARENA_ADMIN_TOKEN</code>. It stays in
+            this browser and is sent with each admin request.
           </p>
         </header>
 
@@ -822,12 +824,25 @@ export function AdminConsole() {
                   <input
                     type="number"
                     min={1}
-                    max={48}
+                    max={72}
                     value={tourHours}
                     onChange={(e) => setTourHours(Number(e.target.value))}
                     className="w-full rounded-lg border border-zinc-800 bg-zinc-900 px-3 py-2 font-mono text-zinc-100"
                   />
                 </div>
+              </div>
+              <div>
+                <label className="mb-1 block text-[11px] text-zinc-400">
+                  Season (groups tournaments on the leaderboard, optional)
+                </label>
+                <input
+                  type="text"
+                  value={tourSeason}
+                  onChange={(e) => setTourSeason(e.target.value)}
+                  placeholder="S1"
+                  maxLength={40}
+                  className="w-full rounded-lg border border-zinc-800 bg-zinc-900 px-3 py-2 font-mono text-zinc-100"
+                />
               </div>
               <div>
                 <div className="mb-1 flex items-center justify-between text-[11px] text-zinc-400">

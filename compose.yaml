@@ -41,7 +41,7 @@ services:
       POSTGRES_USER: "${POSTGRES_USER:-arena}"
       POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:-arena_dev}"
     ports:
-      - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
+      - "127.0.0.1:${POSTGRES_PORT:-5433}:5432"
     volumes:
       - arena_pgdata:/var/lib/postgresql/data
       - ./arena/db/schema.sql:/docker-entrypoint-initdb.d/01_schema.sql:ro

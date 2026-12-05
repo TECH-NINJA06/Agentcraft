@@ -4,7 +4,8 @@ import Link from "next/link";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { API_URL, GATEWAY_URL, GATEWAY_WS, formatClock } from "@/lib/api";
 import { extractKeyMoments, reduceSnapshotAt } from "@/lib/replay";
-import { MILESTONE_LADDER, MatchSnapshot, ReplayBundle } from "@/lib/types";
+import { CameraAvailability, MILESTONE_LADDER, MatchSnapshot, ReplayBundle } from "@/lib/types";
+import { AgentCamera, CameraMode } from "./AgentCamera";
 import { AgentInspector } from "./AgentInspector";
 import { LiveMap } from "./LiveMap";
 import { ProofBadge } from "./ProofBadge";
@@ -62,6 +63,26 @@ export function MatchDashboard({ matchId }: { matchId: string }) {
   const [speed, setSpeed] = useState(5);
 
   const retryRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  // The agent camera: live in Open matches, off in live Sealed ones (their spectators are kept behind).
+  const [camera, setCamera] = useState<CameraAvailability | null>(null);
+  const [watching, setWatching] = useState<{ agentId: string; mode: CameraMode } | null>(null);
+  useEffect(() => {
+    let active = true;
+    const load = () =>
+      fetch(`${API_URL}/v1/matches/${matchId}/camera`)
+        .then((r) => (r.ok ? r.json() : null))
+        .then((c: CameraAvailability | null) => {
+          if (active) setCamera(c);
+        })
+        .catch(() => {});
+    load();
+    const timer = setInterval(load, 15_000);
+    return () => {
+      active = false;
+      clearInterval(timer);
+    };
+  }, [matchId]);
 
   useEffect(() => {
     let active = true;
@@ -182,6 +203,13 @@ export function MatchDashboard({ matchId }: { matchId: string }) {
 
   const nameById = new Map(snapshot.agents.map((a) => [a.agent_id, a.name]));
   const selectedAgent = snapshot.agents.find((a) => a.agent_id === selectedAgentId) ?? null;
+  const canWatch = mode === "live" && !!camera?.available && !!camera.url;
+  const cameraNote = canWatch
+    ? null
+    : camera?.reason === "sealed"
+      ? "The camera is off while a Sealed match is live."
+      : "The camera works while the match is running.";
+  const watchedAgent = watching ? snapshot.agents.find((a) => a.agent_id === watching.agentId) ?? null : null;
   const dragonPct = Math.max(
     0,
     Math.min(100, (snapshot.dragon.health / (snapshot.dragon.max_health || 200)) * 100)
@@ -305,6 +333,18 @@ export function MatchDashboard({ matchId }: { matchId: string }) {
         </div>
       </section>
 
+      {canWatch && watching && watchedAgent && (
+        <AgentCamera
+          camUrl={camera!.url!}
+          matchId={matchId}
+          agentId={watchedAgent.agent_id}
+          agentName={watchedAgent.name}
+          mode={watching.mode}
+          onMode={(m) => setWatching({ agentId: watchedAgent.agent_id, mode: m })}
+          onClose={() => setWatching(null)}
+        />
+      )}
+
       {/* Main grid */}
       <div className="grid gap-6 lg:grid-cols-12">
         <div className="space-y-6 lg:col-span-7">
@@ -348,6 +388,22 @@ export function MatchDashboard({ matchId }: { matchId: string }) {
                             }`}
                           />
                           <span className="font-medium text-zinc-100">{a.name}</span>
+                          {canWatch && a.online && (
+                            <button
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setWatching({ agentId: a.agent_id, mode: watching?.mode ?? "third" });
+                              }}
+                              className={`rounded px-1.5 py-0.5 text-[10px] font-semibold ${
+                                watching?.agentId === a.agent_id
+                                  ? "bg-red-500/30 text-red-200"
+                                  : "bg-zinc-800 text-zinc-300 hover:bg-zinc-700"
+                              }`}
+                              title="Watch this agent (first or third person)"
+                            >
+                              {watching?.agentId === a.agent_id ? "WATCHING" : "WATCH"}
+                            </button>
+                          )}
                           {a.kill_tick !== null && (
                             <span className="rounded bg-purple-600/30 px-1.5 py-0.5 text-[10px] font-bold text-purple-200">
                               KILL
@@ -427,6 +483,7 @@ export function MatchDashboard({ matchId }: { matchId: string }) {
             agents={snapshot.agents}
             selectedId={selectedAgentId}
             onSelect={setSelectedAgentId}
+            matchId={matchId}
           />
         </div>
       </div>
@@ -436,6 +493,15 @@ export function MatchDashboard({ matchId }: { matchId: string }) {
         matchId={matchId}
         agent={selectedAgent}
         onClose={() => setSelectedAgentId(null)}
+        cameraNote={cameraNote}
+        onWatch={
+          canWatch && selectedAgent?.online
+            ? (m) => {
+                setWatching({ agentId: selectedAgent.agent_id, mode: m });
+                setSelectedAgentId(null);
+              }
+            : undefined
+        }
       />
     </div>
   );
