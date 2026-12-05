@@ -35,6 +35,12 @@ REDIS_PASSWORD = os.environ.get("REDIS_PASSWORD", "")
 SNAPSHOT_INTERVAL_S = int(os.environ.get("ARENA_SNAPSHOT_SECONDS", "1800"))
 # How often a crashed server is brought back before the match is given up as FAILED.
 MAX_RESTARTS = int(os.environ.get("ARENA_MAX_RESTARTS", "3"))
+# Agents prove who they are with a secret join token ("!auth <token>"): offline mode trusts usernames.
+AGENT_AUTH = os.environ.get("ARENA_AGENT_AUTH", "1") != "0"
+# Where match servers listen: 127.0.0.1 behind a tunnel on this machine (playit.gg), or 0.0.0.0 so friends
+# on Tailscale can reach it. Agents still need their join token, whatever the address.
+MC_BIND = os.environ.get("ARENA_MC_BIND", "127.0.0.1")
+
 # Spectator camera accounts per match (arena/spectator): at most this many agents watched at once.
 CAM_OBSERVERS = int(os.environ.get("ARENA_CAM_MAX", "4"))
 
@@ -103,6 +109,8 @@ def prepare_server_dir(
     difficulty: str,
     redis_enabled: bool = True,
     observers: dict | None = None,
+    join_tokens: dict[str, str] | None = None,
+    bind: str = "127.0.0.1",
 ) -> Path:
     match_id = spec["match_id"]
     match_dir = RUNS_DIR / match_id
@@ -131,6 +139,7 @@ def prepare_server_dir(
         f"  difficulty: {json.dumps(difficulty)},"
         f"  'level-seed': {json.dumps(spec['seed'])},"
         f"  'online-mode': {json.dumps(str(online_mode).lower())},"
+        f"  'server-ip': {json.dumps(bind)},"
         f"  'enable-rcon': 'false',"
         f"  'enable-query': 'false',"
         f"  'view-distance': 10,"
@@ -153,6 +162,9 @@ def prepare_server_dir(
             agent_lines.append(f"    mc_uuid: {a['mc_uuid']}")
         else:
             agent_lines.append(f"    mc_username: {a['mc_username']}")
+        if join_tokens:
+            digest = hashlib.sha256(join_tokens[a["agent_id"]].encode("utf-8")).hexdigest()
+            agent_lines.append(f"    token_sha256: {digest}")
 
     config_yml = "\n".join(
         [
@@ -176,6 +188,8 @@ def prepare_server_dir(
             "  spawn_protection_seconds: 600",
             "  combat_log_seconds: 15",
             "  reconnect_cooldown_seconds: 10",
+            f"  require_auth: {'true' if join_tokens else 'false'}",
+            "  auth_timeout_seconds: 15",
             "agents:",
             *agent_lines,
             *(
@@ -195,7 +209,8 @@ def prepare_server_dir(
     if observers:
         cam.write_text(json.dumps({
             "match_id": match_id,
-            "host": "127.0.0.1",
+            # the camera runs on this machine
+            "host": bind if bind not in ("0.0.0.0", "") else "127.0.0.1",
             "port": mc_port,
             "version": spec.get("version") or "1.21.11",
             "names": observers["names"],
@@ -318,9 +333,19 @@ async def orchestrate(
     spec = await load_match_spec(match_id)
     hmac_secret = hmac_secret or os.environ.get("ARENA_CONTROL_SECRET") or secrets.token_hex(24)
     observers = None if online_mode else camera_observers(spec)
+    join_tokens = {a["agent_id"]: secrets.token_hex(20) for a in spec["agents"]} if AGENT_AUTH else None
     server_dir = prepare_server_dir(
-        spec, mc_port, control_port, hmac_secret, online_mode, difficulty, observers=observers
+        spec, mc_port, control_port, hmac_secret, online_mode, difficulty, observers=observers,
+        join_tokens=join_tokens, bind=MC_BIND,
     )
+    if join_tokens:
+        # Each owner reads their agent's token from the portal (GET /v1/matches/{id}/connection).
+        async with engine.begin() as conn:
+            for aid, tok in join_tokens.items():
+                await conn.execute(
+                    text("UPDATE match_agents SET join_token = :t WHERE match_id = :mid AND agent_id = :aid"),
+                    {"t": tok, "mid": match_id, "aid": aid},
+                )
     snap_dir = RUNS_DIR / match_id / "snapshots"
     log_file = RUNS_DIR / match_id / "server.log"
 
@@ -369,7 +394,10 @@ async def orchestrate(
                 )
 
         # Spawn any sealed-division agent containers on an isolated --internal Docker network
-        sealed_agents = [a for a in spec["agents"] if a.get("division") == "sealed" and a.get("image_ref")]
+        sealed_agents = [
+            {**a, "join_token": (join_tokens or {}).get(a["agent_id"])}
+            for a in spec["agents"] if a.get("division") == "sealed" and a.get("image_ref")
+        ]
         if sealed_agents:
             sealed_runner = SealedRunner(
                 match_id=match_id,
@@ -462,7 +490,11 @@ async def orchestrate(
                 await consistent_snapshot(proc, log_file, server_dir, snap_dir, int(seq))
 
         await asyncio.wait_for(proc.wait(), timeout=90.0)
-        await asyncio.wait_for(ingestor_task, timeout=30.0)
+        try:
+            await asyncio.wait_for(ingestor_task, timeout=30.0)
+        except Exception as exc:
+            # The live pipeline is a convenience; the results come from the verified log below.
+            print(f"[orchestrator] the ingestor did not finish cleanly ({exc!r}); the log fills any gap")
     finally:
         # The camera has nothing left to watch.
         camera_file(match_id).unlink(missing_ok=True)
@@ -483,8 +515,17 @@ async def orchestrate(
             ingestor_task.cancel()
         log_fp.close()
 
+    return await finalize_match(match_id, server_dir)
+
+
+async def finalize_match(match_id: str, server_dir: Path | None = None) -> dict:
+    """After the server has stopped: verify the log, fill the database from it, score, record the end.
+    Also the way to finish a match whose orchestrator died after the server stopped (--finalize)."""
+    server_dir = server_dir or RUNS_DIR / match_id / "server"
     jsonl_path = server_dir / "arena-logs" / f"{match_id}.jsonl"
     final_path = server_dir / "arena-logs" / f"{match_id}.final.json"
+    if not final_path.is_file():
+        raise RuntimeError(f"{final_path} is missing: the server did not close the log (still running?)")
     _, _, final_hash = verify_log.verify(str(jsonl_path))
     published = json.loads(final_path.read_text(encoding="utf-8"))
     if published["final_hash"] != final_hash:
@@ -509,6 +550,8 @@ async def orchestrate(
 def main() -> None:
     parser = argparse.ArgumentParser(description="Run a managed Minecraft AI Arena match.")
     parser.add_argument("match_id")
+    parser.add_argument("--finalize", action="store_true",
+                        help="the server has stopped but the match was not scored: verify, backfill, score")
     parser.add_argument("--mc-port", type=int, default=25565)
     parser.add_argument("--control-port", type=int, default=25585)
     parser.add_argument("--countdown", type=int, default=15)
@@ -516,6 +559,9 @@ def main() -> None:
     parser.add_argument("--online-mode", action="store_true")
     parser.add_argument("--difficulty", default="hard")
     args = parser.parse_args()
+    if args.finalize:
+        print(json.dumps(asyncio.run(finalize_match(args.match_id)), indent=2, default=str))
+        return
 
     res = asyncio.run(
         orchestrate(

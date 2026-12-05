@@ -28,6 +28,8 @@ final class ManagedMode implements Listener, AutoCloseable {
     private final SpawnManager spawns;
     private final RuleEnforcer rules;
     private final ControlServer control;
+    /** Join tokens; null when the config does not ask for them. */
+    private AgentAuth auth;
     private final int podiumPlaces;
     private final int podiumRespawnTicks;
     private final int defaultSpawnRadius;
@@ -81,6 +83,7 @@ final class ManagedMode implements Listener, AutoCloseable {
             Bukkit.getPluginManager().registerEvents(l, referee);
         }
         referee.dragons().onVerdict(this::onDragonVerdict);
+        auth = AgentAuth.installIfConfigured(referee, this::welcome);
         if (clock.phase() == MatchClock.Phase.LOBBY) {
             referee.emit("match.phase", null, Json.of("phase", "LOBBY", "reason", "opened"));
         }
@@ -88,7 +91,7 @@ final class ManagedMode implements Listener, AutoCloseable {
     }
 
     private boolean frozen(Player p) {
-        return !clock.isPlaying();
+        return !clock.isPlaying() || (auth != null && auth.pending(p));
     }
 
     SpawnManager spawnManager() {
@@ -136,7 +139,8 @@ final class ManagedMode implements Listener, AutoCloseable {
         clock.start();
         World overworld = Bukkit.getWorlds().getFirst();
         overworld.setTime(0);
-        spawns.deployAll(Bukkit.getOnlinePlayers());
+        // only agents that are in the match: with join tokens, an unproven player is not one
+        spawns.deployAll(Bukkit.getOnlinePlayers().stream().filter(p -> referee.agents().isAgent(p)).toList());
         referee.emit("match.phase", null, Json.of("phase", "LIVE", "reason", "countdown_complete"));
         Bukkit.broadcast(Component.text("[arena] match is live"));
         for (Player p : Bukkit.getOnlinePlayers()) {
@@ -207,13 +211,18 @@ final class ManagedMode implements Listener, AutoCloseable {
     public void onJoin(PlayerJoinEvent e) {
         Player p = e.getPlayer();
         if (!referee.agents().isAgent(p)) {
-            return;
+            return; // with join tokens, welcome() runs once the agent has authenticated
         }
+        welcome(p);
+    }
+
+    /** An agent is in: tell it where the match is. The two lines agents wait for never change. */
+    private void welcome(Player p) {
         if (clock.isPlaying()) {
-            p.sendMessage(Component.text("[arena] match is live"));
+            p.sendMessage(Component.text(AgentAuth.LIVE));
             milestones.inspect(p);
         } else {
-            p.sendMessage(Component.text("[arena] waiting in lobby"));
+            p.sendMessage(Component.text(auth != null ? AgentAuth.WAITING : "[arena] waiting in lobby"));
         }
     }
 

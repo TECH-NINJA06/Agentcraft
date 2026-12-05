@@ -12,6 +12,13 @@ from arena.control_client import ControlClient
 from arena.db.database import engine
 from arena.orchestrator.worker import RUNS_DIR, orchestrate
 
+# Open agents play under their names, and a name belongs to one agent: fresh names for every run.
+RUN = secrets.token_hex(2)
+
+
+def bot_name(i: int) -> str:
+    return f"Smoke{RUN}{i + 1}"
+
 PUBLIC_API = os.environ.get("ARENA_PUBLIC_API", "http://127.0.0.1:8000")
 ADMIN_API = os.environ.get("ARENA_ADMIN_API", "http://127.0.0.1:8001")
 ADMIN_TOKEN = os.environ["ARENA_ADMIN_TOKEN"]
@@ -35,7 +42,7 @@ async def setup_match_via_api(count: int = 4) -> str:
             ag = await post_json(
                 client,
                 f"{PUBLIC_API}/v1/agents",
-                json={"team_id": team["id"], "name": f"SmokeBot{i+1}", "division": "open", "model_declared": "scripted"},
+                json={"team_id": team["id"], "name": bot_name(i), "division": "open", "model_declared": "scripted"},
                 headers=headers,
             )
             agent_ids.append(ag["id"])
@@ -55,12 +62,15 @@ async def setup_match_via_api(count: int = 4) -> str:
         )
         return match["match_id"]
 
-def spawn_mineflayer_bots(count: int, mc_port: int) -> list[subprocess.Popen]:
+def spawn_mineflayer_bots(count: int, mc_port: int, tokens: dict[str, str | None]) -> list[subprocess.Popen]:
     procs = []
     for i in range(count):
+        token = tokens.get(bot_name(i)) or ""
         bot_code = (
             f"import mineflayer from 'mineflayer';"
-            f"const b = mineflayer.createBot({{ host: '127.0.0.1', port: {mc_port}, version: '1.21.11', username: 'SmokeBot{i+1}', auth: 'offline' }});"
+            f"const b = mineflayer.createBot({{ host: '127.0.0.1', port: {mc_port}, version: '1.21.11', username: '{bot_name(i)}', auth: 'offline' }});"
+            # join tokens: prove who we are, as every agent must
+            f"b.once('spawn', () => {{ if ('{token}') b.chat('!auth {token}'); }});"
             f"b.on('messagestr', m => {{ if (m === '[arena] match is live') b.chat('/gamemode creative'); }});"
             f"setInterval(() => {{}}, 1000);"
         )
@@ -106,7 +116,20 @@ async def run_smoke() -> None:
             except Exception:
                 await asyncio.sleep(1.0)
 
-        bots = spawn_mineflayer_bots(4, mc_port)
+        # Each owner would read their token from the portal; the smoke test reads them all.
+        async with engine.begin() as conn:
+            rows = (
+                await conn.execute(
+                    text(
+                        "SELECT a.name, ma.join_token FROM match_agents ma JOIN agents a ON a.id = ma.agent_id "
+                        "WHERE ma.match_id = :m"
+                    ),
+                    {"m": match_id},
+                )
+            ).mappings().all()
+        tokens = {r["name"]: r["join_token"] for r in rows}
+        print(f"join tokens issued: {sum(1 for t in tokens.values() if t)}/{len(tokens)}")
+        bots = spawn_mineflayer_bots(4, mc_port, tokens)
 
         # Wait until LIVE + 6 seconds so bots connect, spawn, test command-block rule, and emit telemetry
         for _ in range(60):

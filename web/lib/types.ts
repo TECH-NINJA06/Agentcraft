@@ -243,6 +243,7 @@ export interface MatchConnectionInfo {
   port: number;
   version: string;
   spawn: { x: number | null; z: number | null };
+  auth?: { command: string; timeout_s: number };
   agents: Array<{
     agent_id: string;
     mc_username: string;
@@ -250,6 +251,8 @@ export interface MatchConnectionInfo {
     mc_uuid: string | null;
     spawn_x: number | null;
     spawn_z: number | null;
+    /** Say "!auth <join_token>" within auth.timeout_s of joining. Null when the match has no tokens. */
+    join_token: string | null;
     mineflayer_config: {
       host: string;
       port: number;

@@ -158,6 +158,35 @@ async def current_user(
     return dict(row)
 
 
+# Matches run in offline mode unless this says otherwise; then a player's UUID follows from its name.
+ONLINE_MODE = os.environ.get("ARENA_ONLINE_MODE", "0") == "1"
+
+
+def offline_uuid(name: str) -> str:
+    """What an offline-mode server calls a player (Java's UUID.nameUUIDFromBytes("OfflinePlayer:" + name))."""
+    h = bytearray(hashlib.md5(f"OfflinePlayer:{name}".encode("utf-8")).digest())
+    h[6] = (h[6] & 0x0F) | 0x30
+    h[8] = (h[8] & 0x3F) | 0x80
+    return str(uuid.UUID(bytes=bytes(h)))
+
+
+MC_NAME_RE = re.compile(r"^[A-Za-z0-9_]{3,16}$")
+
+
+def _check_open_name(division: str, name: str) -> None:
+    """An Open agent joins under its name, so it has to be a Minecraft username."""
+    if division == "open" and not MC_NAME_RE.match(name):
+        raise HTTPException(
+            status_code=400,
+            detail="an Open agent's name is its Minecraft username: 3 to 16 letters, digits or underscores",
+        )
+
+
+def _default_uuid(division: str, name: str) -> str | None:
+    """Open agents need a UUID to be verified; offline it is the name's, so nobody has to look it up."""
+    return offline_uuid(name) if division == "open" and not ONLINE_MODE else None
+
+
 def _valid_match_id(match_id: str) -> str:
     """Match ids end up in file paths; nothing else may."""
     if not MATCH_ID_RE.match(match_id):
@@ -381,7 +410,11 @@ async def create_agent(body: AgentCreateIn, user: dict = Depends(current_user), 
     ).mappings().first()
     if not team or team["owner_id"] != user["id"]:
         raise HTTPException(status_code=403, detail="not team owner")
+    _check_open_name(body.division, body.name)
     aid = new_id("a")
+    mc_uuid = str(body.mc_uuid) if body.mc_uuid else _default_uuid(body.division, body.name)
+    if mc_uuid and (await db.execute(text("SELECT 1 FROM agents WHERE mc_uuid = :u"), {"u": mc_uuid})).first():
+        raise HTTPException(status_code=409, detail="another agent already plays under this Minecraft name")
     await db.execute(
         text(
             "INSERT INTO agents (id, team_id, name, division, mc_uuid, image_ref, model_declared) "
@@ -392,7 +425,7 @@ async def create_agent(body: AgentCreateIn, user: dict = Depends(current_user), 
             "team_id": body.team_id,
             "name": body.name,
             "division": body.division,
-            "mc_uuid": str(body.mc_uuid) if body.mc_uuid else None,
+            "mc_uuid": mc_uuid,
             "image_ref": body.image_ref,
             "model_declared": body.model_declared,
         },
@@ -414,7 +447,25 @@ async def patch_agent(
     if not row:
         raise HTTPException(status_code=403, detail="agent not found or forbidden")
     updates = body.model_dump(exclude_unset=True, mode="json")
-    if set(updates) & {"division", "mc_uuid", "image_ref"}:
+    current = (
+        await db.execute(text("SELECT name, division, mc_uuid FROM agents WHERE id = :aid"), {"aid": agent_id})
+    ).mappings().first()
+    if updates.get("name") == current["name"]:
+        updates.pop("name")
+    division = updates.get("division", current["division"])
+    if "name" in updates or "division" in updates:
+        _check_open_name(division, updates.get("name", current["name"]))
+    if "name" in updates and "mc_uuid" not in updates:
+        # A UUID that came from the old name goes with it.
+        if not current["mc_uuid"] or str(current["mc_uuid"]) == offline_uuid(current["name"]):
+            updates["mc_uuid"] = _default_uuid(division, updates["name"])
+    if updates.get("mc_uuid") and (
+        await db.execute(
+            text("SELECT 1 FROM agents WHERE mc_uuid = :u AND id <> :aid"), {"u": updates["mc_uuid"], "aid": agent_id}
+        )
+    ).first():
+        raise HTTPException(status_code=409, detail="another agent already plays under this Minecraft name")
+    if set(updates) & {"division", "mc_uuid", "image_ref", "name"}:
         busy = (
             await db.execute(
                 text(
@@ -448,7 +499,10 @@ async def verify_agent(agent_id: str, user: dict = Depends(current_user), db: As
     if not agent:
         raise HTTPException(status_code=403, detail="agent not found or forbidden")
     if agent["division"] == "open" and not agent["mc_uuid"]:
-        raise HTTPException(status_code=400, detail="open division agent requires mc_uuid")
+        derived = _default_uuid("open", agent["name"])
+        if not derived:
+            raise HTTPException(status_code=400, detail="open division agent requires mc_uuid (the server is in online mode)")
+        await db.execute(text("UPDATE agents SET mc_uuid = :u WHERE id = :aid"), {"u": derived, "aid": agent_id})
     if agent["division"] == "sealed" and not agent["image_ref"]:
         raise HTTPException(status_code=400, detail="sealed division agent requires image_ref")
     if agent["status"] in ("verified", "verifying"):
@@ -558,7 +612,7 @@ async def match_connection(
         await db.execute(
             text(
                 f"SELECT a.id AS agent_id, a.name AS mc_username, a.division, a.mc_uuid, "
-                f"ma.spawn_x, ma.spawn_z "
+                f"ma.spawn_x, ma.spawn_z, ma.join_token "
                 f"FROM match_agents ma "
                 f"JOIN agents a ON ma.agent_id = a.id "
                 f"JOIN teams t ON a.team_id = t.id "
@@ -576,7 +630,7 @@ async def match_connection(
 
     runtime = await read_runtime_from_redis(match_id)
     host = runtime["host"] if runtime else MC_SERVER_HOST
-    port = runtime["mc_port"] if runtime else MC_SERVER_PORT
+    port = (runtime.get("public_port") or runtime["mc_port"]) if runtime else MC_SERVER_PORT
     version = match["version"] or MC_VERSION
     auth_mode = "microsoft" if (runtime and runtime.get("online_mode")) else "offline"
 
@@ -592,6 +646,9 @@ async def match_connection(
         "version": version,
         "spawn": {"x": first["spawn_x"], "z": first["spawn_z"]},
         "runtime": runtime,
+        # Only this user's agents are listed, so only their own tokens. Say "!auth <token>" within
+        # 15 seconds of joining; the server answers "[arena] match is live" when play starts.
+        "auth": {"command": "!auth <token>", "timeout_s": 15},
         "agents": [
             {
                 **dict(a),

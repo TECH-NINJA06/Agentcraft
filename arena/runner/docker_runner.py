@@ -290,6 +290,8 @@ class SealedRunner:
                 "MC_PORT": "25565",
                 "MC_VERSION": self.mc_version,
                 "MC_USERNAME": agent.get("mc_username") or agent_name,
+                # say "!auth <token>" after joining (managed matches with join tokens)
+                "ARENA_TOKEN": agent.get("join_token") or "",
                 "MATCH_ID": self.match_id,
                 "INFERENCE_PROXY_URL": "http://arena-gateway:8003/v1",
                 "INFERENCE_KEY": claim["token"],

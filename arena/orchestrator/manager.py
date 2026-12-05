@@ -17,6 +17,8 @@ from arena.orchestrator.worker import RUNS_DIR, orchestrate
 
 REDIS_URL = os.environ.get("REDIS_URL", "redis://127.0.0.1:6379/0")
 PUBLIC_MC_HOST = os.environ.get("ARENA_PUBLIC_MC_HOST", "127.0.0.1")
+# The port players connect to, if a tunnel (playit.gg, a router) maps another one to the server's.
+PUBLIC_MC_PORT = int(os.environ["ARENA_PUBLIC_MC_PORT"]) if os.environ.get("ARENA_PUBLIC_MC_PORT") else None
 PORT_RANGE_START = int(os.environ.get("ARENA_MC_PORT_START", "25600"))
 PORT_RANGE_END = int(os.environ.get("ARENA_MC_PORT_END", "25998"))
 
@@ -61,6 +63,7 @@ class MatchJob:
             "match_id": self.match_id,
             "host": PUBLIC_MC_HOST,
             "mc_port": self.mc_port,
+            "public_port": PUBLIC_MC_PORT or self.mc_port,
             "online_mode": self.online_mode,
             "difficulty": self.difficulty,
             "status": self.status,

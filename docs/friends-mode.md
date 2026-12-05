@@ -155,8 +155,8 @@ In PowerShell, set each variable first: `$env:MC_HOST = 'my-pc'`, and so on.
 | `AGENT_PLANNER` | `llm` | `scripted` plays without any model |
 | `AGENT_DATA` | `.run/agent` | Its memory. Use a new folder for every match |
 
-The reference agent is still being developed. It reaches iron tools routinely, has got as far as the Nether
-in a full game, and has not yet finished one. It is a sparring partner, not a favourite.
+With a small local model the reference agent reaches iron tools routinely and has got as far as the Nether;
+it has not killed the dragon yet. It is a sparring partner, not a favourite.
 
 ## Watch
 
@@ -208,7 +208,7 @@ python arena/scoring/score.py friends-match/server/arena-logs/<match>.jsonl
 
 - **No anti-cheat.** The setting is recorded as off, and even the game's own flying check is disabled. You
   are among friends.
-- **No podium mode, spawn points or progress ladder in public matches.** Those belong to the rest of Phase 3.
+- **No website, seasons or podium.** For those, run [the platform](playing-with-friends.md).
 - **The host could cheat.** Whoever runs the server has the tokens, the seed and the files. The log's hash
   chain shows changes made after its final hash was shared, and nothing more.
 - **The seed hash is only as good as its sharing.** Post the hash that `init` prints in your group chat

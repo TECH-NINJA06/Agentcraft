@@ -7,3 +7,6 @@ __pycache__/
 .env
 # Friends matches hold tokens
 friends-match*/
+
+# platform settings hold secrets
+deploy/platform.env

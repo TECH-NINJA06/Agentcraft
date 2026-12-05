@@ -11,7 +11,9 @@ import os
 from pathlib import Path
 from datetime import datetime
 from redis.asyncio import Redis
+from redis.exceptions import ConnectionError as RedisConnectionError
 from redis.exceptions import ResponseError
+from redis.exceptions import TimeoutError as RedisTimeoutError
 from sqlalchemy import text
 
 from arena.db.database import engine, ensure_match_and_partition
@@ -182,28 +184,40 @@ async def run_ingestor(match_id: str, stop_on_close: bool = False) -> None:
         cursor = "0"
         claim_from = "0-0"
         while True:
-            if cursor == "0":
-                batches = await redis.xreadgroup(GROUP, CONSUMER, {stream: "0"}, count=200)
-                if not batches or not batches[0][1]:
-                    cursor = ">"
-                    continue
-            else:
-                claimed = await redis.xautoclaim(stream, GROUP, CONSUMER, CLAIM_IDLE_MS, claim_from, count=200)
-                claim_from = claimed[0] if claimed and claimed[0] else "0-0"
-                if claimed and claimed[1]:
-                    batches = [(stream, claimed[1])]
+            try:
+                if cursor == "0":
+                    batches = await redis.xreadgroup(GROUP, CONSUMER, {stream: "0"}, count=200)
+                    if not batches or not batches[0][1]:
+                        cursor = ">"
+                        continue
                 else:
-                    batches = await redis.xreadgroup(GROUP, CONSUMER, {stream: ">"}, count=200, block=2000)
-            if not batches:
-                continue
-            closed = False
-            for _, entries in batches:
-                ack_ids, done = await _store(redis, stream, live_channel, entries)
-                if ack_ids:
-                    await redis.xack(stream, GROUP, *ack_ids)
-                closed = closed or done
-            if closed and stop_on_close:
-                break
+                    claimed = await redis.xautoclaim(stream, GROUP, CONSUMER, CLAIM_IDLE_MS, claim_from, count=200)
+                    claim_from = claimed[0] if claimed and claimed[0] else "0-0"
+                    if claimed and claimed[1]:
+                        batches = [(stream, claimed[1])]
+                    else:
+                        batches = await redis.xreadgroup(GROUP, CONSUMER, {stream: ">"}, count=200, block=2000)
+                if not batches:
+                    continue
+                closed = False
+                for _, entries in batches:
+                    ack_ids, done = await _store(redis, stream, live_channel, entries)
+                    if ack_ids:
+                        await redis.xack(stream, GROUP, *ack_ids)
+                    closed = closed or done
+                if closed and stop_on_close:
+                    break
+            except (RedisConnectionError, RedisTimeoutError, asyncio.TimeoutError, OSError) as exc:
+                # Redis hiccups (a laptop waking up, Docker's network restarting) must not end ingestion:
+                # reconnect and re-read whatever this consumer had not acknowledged.
+                print(f"[ingestor] {match_id}: Redis error ({exc!r}), reconnecting", flush=True)
+                try:
+                    await redis.aclose()
+                except Exception:
+                    pass
+                await asyncio.sleep(2.0)
+                redis = Redis.from_url(REDIS_URL, decode_responses=True)
+                cursor = "0"
     finally:
         await redis.aclose()
 

@@ -13,6 +13,8 @@ from sqlalchemy import text
 from arena.db.database import engine
 
 MIGRATIONS = [
+    # The token each agent says ("!auth <token>") to prove it is that agent; shown to its owner only.
+    "ALTER TABLE match_agents ADD COLUMN IF NOT EXISTS join_token TEXT",
     # Login sessions: random tokens, stored hashed. A user's id is not a secret and must not be one.
     """CREATE TABLE IF NOT EXISTS sessions (
         token_hash TEXT PRIMARY KEY,

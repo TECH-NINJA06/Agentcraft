@@ -160,6 +160,8 @@ async function main() {
       });
 
       console.log(`[mc] ${AGENT_NAME} spawned in world`);
+      // Managed matches with join tokens: prove who we are within 15 seconds, or be kicked.
+      if (process.env.ARENA_TOKEN) bot.chat(`!auth ${process.env.ARENA_TOKEN}`);
       await runLoop(bot);
       bot.quit();
       return;

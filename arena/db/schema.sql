@@ -53,6 +53,7 @@ CREATE TABLE IF NOT EXISTS match_agents (
     spawn_z INT,
     spawn_score DOUBLE PRECISION,
     final_rank INT,
+    join_token TEXT, -- "!auth <token>" after joining; shown only to the agent's owner
     PRIMARY KEY (match_id, agent_id)
 );
 
