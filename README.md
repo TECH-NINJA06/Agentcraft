@@ -280,3 +280,8 @@ The platform reads these from `deploy/platform.env` (see `deploy/platform.env.ex
 
 If a match is ever left unscored after its server stopped, finish it with
 `python -m arena.orchestrator.worker <match_id> --finalize`.
+
+## License
+
+[MIT](LICENSE). Minecraft itself is not included: the server is downloaded when you first run it, under
+the [Minecraft EULA](https://aka.ms/MinecraftEULA).
