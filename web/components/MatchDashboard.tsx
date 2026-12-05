@@ -4,21 +4,22 @@ import Link from "next/link";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { API_URL, GATEWAY_URL, GATEWAY_WS, formatClock } from "@/lib/api";
 import { extractKeyMoments, reduceSnapshotAt } from "@/lib/replay";
-import { CameraAvailability, MILESTONE_LADDER, MatchSnapshot, ReplayBundle } from "@/lib/types";
+import { CameraAvailability, MatchSnapshot, ReplayBundle } from "@/lib/types";
 import { AgentCamera, CameraMode } from "./AgentCamera";
 import { AgentInspector } from "./AgentInspector";
 import { LiveMap } from "./LiveMap";
 import { ProofBadge } from "./ProofBadge";
 import { ReplayBar } from "./ReplayBar";
+import { BlockAvatar, Hearts, MILESTONE_ICON, MilestoneIcons, PixelIcon, RankBadge, XpBar } from "./pixel";
 
 const PHASE_STYLES: Record<string, string> = {
-  LOBBY: "bg-zinc-800 text-zinc-200",
-  COUNTDOWN: "bg-amber-500/20 text-amber-300 border border-amber-500/40",
-  LIVE: "bg-emerald-500/20 text-emerald-300 border border-emerald-500/40",
-  PODIUM: "bg-purple-500/20 text-purple-300 border border-purple-500/40",
-  ENDED: "bg-sky-500/20 text-sky-300 border border-sky-500/40",
-  PUBLISHED: "bg-sky-500/20 text-sky-300 border border-sky-500/40",
-  DISPUTED: "bg-red-500/20 text-red-300 border border-red-500/40",
+  LOBBY: "bg-zinc-700 text-zinc-100",
+  COUNTDOWN: "bg-[var(--color-gold)] text-black",
+  LIVE: "bg-[var(--color-redstone)] text-white",
+  PODIUM: "bg-[var(--color-amethyst)] text-white",
+  ENDED: "bg-[#3a6fb0] text-white",
+  PUBLISHED: "bg-[var(--color-grass)] text-white",
+  DISPUTED: "bg-[var(--color-redstone)] text-white",
 };
 
 function formatFeedText(type: string, agentName: string, data: Record<string, unknown>): string {
@@ -66,7 +67,27 @@ export function MatchDashboard({ matchId }: { matchId: string }) {
 
   // The agent camera: live in Open matches, off in live Sealed ones (their spectators are kept behind).
   const [camera, setCamera] = useState<CameraAvailability | null>(null);
-  const [watching, setWatching] = useState<{ agentId: string; mode: CameraMode } | null>(null);
+  // ?watch=<agent_id>[&view=first] opens a match straight onto one agent's camera.
+  const [watching, setWatchingState] = useState<{ agentId: string; mode: CameraMode } | null>(() => {
+    if (typeof window === "undefined") return null;
+    const q = new URLSearchParams(window.location.search);
+    const agentId = q.get("watch");
+    return agentId ? { agentId, mode: q.get("view") === "first" ? "first" : "third" } : null;
+  });
+  const cameraRef = useRef<HTMLDivElement | null>(null);
+  const setWatching = (w: { agentId: string; mode: CameraMode } | null) => {
+    setWatchingState(w);
+    if (w) {
+      // Keep the link shareable, and bring the camera into view.
+      const q = new URLSearchParams(window.location.search);
+      q.set("watch", w.agentId);
+      q.set("view", w.mode);
+      window.history.replaceState(null, "", `${window.location.pathname}?${q.toString()}`);
+      setTimeout(() => cameraRef.current?.scrollIntoView({ behavior: "smooth", block: "center" }), 50);
+    } else {
+      window.history.replaceState(null, "", window.location.pathname);
+    }
+  };
   useEffect(() => {
     let active = true;
     const load = () =>
@@ -83,6 +104,15 @@ export function MatchDashboard({ matchId }: { matchId: string }) {
       clearInterval(timer);
     };
   }, [matchId]);
+
+  // A shared ?watch= link lands on the camera once it can be shown.
+  const scrolledToCamera = useRef(false);
+  useEffect(() => {
+    if (watching && camera?.available && !scrolledToCamera.current) {
+      scrolledToCamera.current = true;
+      setTimeout(() => cameraRef.current?.scrollIntoView({ behavior: "smooth", block: "center" }), 600);
+    }
+  }, [watching, camera?.available]);
 
   useEffect(() => {
     let active = true;
@@ -218,16 +248,18 @@ export function MatchDashboard({ matchId }: { matchId: string }) {
   return (
     <div className="mx-auto max-w-7xl space-y-6 p-6 text-zinc-100">
       {/* Header bar */}
-      <header className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-zinc-800 bg-zinc-950 p-4">
+      <header className="mc-panel flex flex-wrap items-center justify-between gap-4 p-4">
         <div>
-          <Link href="/" className="text-xs text-zinc-400 hover:text-zinc-200">
-            ← Arena Overview
+          <Link href="/" className="text-sm text-zinc-400 hover:text-zinc-100">
+            ← All matches
           </Link>
           <div className="mt-1 flex flex-wrap items-center gap-3">
-            <h1 className="font-mono text-xl font-bold">{snapshot.match_id}</h1>
+            <h1 className="font-mono text-2xl" style={{ fontFamily: "var(--font-mono)", textShadow: "2px 2px 0 #000" }}>
+              {snapshot.match_id}
+            </h1>
             <span
-              className={`rounded-full px-2.5 py-0.5 text-xs font-semibold ${
-                PHASE_STYLES[snapshot.phase] ?? "bg-zinc-800 text-zinc-300"
+              className={`border-2 border-black px-2 py-1 font-pixel text-[9px] ${
+                PHASE_STYLES[snapshot.phase] ?? "bg-zinc-700 text-zinc-100"
               }`}
             >
               {snapshot.phase}
@@ -236,48 +268,40 @@ export function MatchDashboard({ matchId }: { matchId: string }) {
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-5 font-mono text-sm">
-          {/* Live / Replay Mode Toggle */}
-          <div className="flex rounded-lg bg-zinc-900 p-1 text-xs">
+        <div className="flex flex-wrap items-center gap-6">
+          <div className="flex text-sm">
             <button
               onClick={() => {
                 setPlaying(false);
                 setMode("live");
               }}
-              className={`rounded-md px-3 py-1 font-sans font-medium transition ${
-                mode === "live" ? "bg-emerald-600 text-white" : "text-zinc-400 hover:text-zinc-200"
-              }`}
+              className={`px-4 py-1.5 ${mode === "live" ? "mc-btn-grass" : "text-zinc-300"}`}
             >
               Live
             </button>
             <button
               onClick={enterReplayMode}
-              className={`rounded-md px-3 py-1 font-sans font-medium transition ${
-                mode === "replay" ? "bg-indigo-600 text-white" : "text-zinc-400 hover:text-zinc-200"
-              }`}
+              className={`px-4 py-1.5 ${mode === "replay" ? "bg-[var(--color-amethyst)] text-white" : "text-zinc-300"}`}
             >
               {replayLoading ? "Loading..." : "Replay"}
             </button>
           </div>
-
-          <div>
-            <span className="block text-[10px] uppercase text-zinc-500">Match Clock</span>
-            <span className="text-base font-semibold">{formatClock(snapshot.elapsed_ms)}</span>
+          <div className="text-right">
+            <span className="block text-[11px] uppercase tracking-wider text-zinc-400">Match clock</span>
+            <span className="font-mono text-3xl leading-none text-[var(--color-gold)]" style={{ textShadow: "2px 2px 0 #000" }}>
+              {formatClock(snapshot.elapsed_ms)}
+            </span>
           </div>
-          <div>
-            <span className="block text-[10px] uppercase text-zinc-500">Tick / Seq</span>
-            <span>
+          <div className="text-right">
+            <span className="block text-[11px] uppercase tracking-wider text-zinc-400">Tick / event</span>
+            <span className="font-mono text-xl leading-none text-zinc-200">
               {snapshot.tick} / #{snapshot.last_seq}
             </span>
           </div>
-          {mode === "live" && (
-            <div className="flex items-center gap-2">
-              <span
-                className={`h-2.5 w-2.5 rounded-full ${
-                  wsStatus === "live" ? "bg-emerald-400" : "bg-amber-400 animate-pulse"
-                }`}
-              />
-              <span className="text-xs uppercase text-zinc-400">{wsStatus} (1 Hz)</span>
+          {mode === "live" && ["CONNECTED", "COUNTDOWN", "LIVE", "PODIUM"].includes(snapshot.phase) && (
+            <div className="flex items-center gap-2" title={`feed ${wsStatus}`}>
+              <span className={wsStatus === "live" ? "mc-live-dot inline-block" : "inline-block h-[10px] w-[10px] bg-[var(--color-gold)]"} />
+              <span className="font-pixel text-[9px] text-zinc-200">{wsStatus === "live" ? "LIVE" : "..."}</span>
             </div>
           )}
         </div>
@@ -304,181 +328,167 @@ export function MatchDashboard({ matchId }: { matchId: string }) {
         />
       )}
 
-      {/* Ender Dragon Boss Bar */}
-      <section className="rounded-xl border border-zinc-800 bg-zinc-950 p-4">
-        <div className="mb-2 flex items-center justify-between text-xs">
-          <div className="flex items-center gap-2">
-            <span className="font-semibold uppercase tracking-wider text-purple-300">
-              Ender Dragon
+      {/* Ender Dragon boss bar */}
+      <section className="mc-panel px-6 py-4 text-center">
+        <div className="flex flex-wrap items-center justify-center gap-3">
+          <PixelIcon name="dragon" size={22} />
+          <span className="font-pixel text-[11px] text-[#e7c6ff]" style={{ textShadow: "2px 2px 0 #000" }}>
+            ENDER DRAGON
+          </span>
+          {snapshot.dragon.phase && (
+            <span className="border-2 border-black bg-[#2a1640] px-2 py-0.5 font-mono text-sm text-[#d3a6ff]">
+              {snapshot.dragon.phase}
             </span>
-            {snapshot.dragon.phase && (
-              <span className="rounded bg-purple-950 px-2 py-0.5 font-mono text-[11px] text-purple-300">
-                {snapshot.dragon.phase}
-              </span>
-            )}
-          </div>
-          <div className="flex gap-4 font-mono text-zinc-400">
-            <span>Crystals broken: {snapshot.dragon.crystals_destroyed}</span>
-            <span>Verified kills: {snapshot.verified_kills}</span>
-            <span className="font-semibold text-purple-200">
-              {snapshot.dragon.health.toFixed(1)} / {snapshot.dragon.max_health} HP
-            </span>
-          </div>
+          )}
         </div>
-        <div className="h-3 w-full overflow-hidden rounded-full bg-zinc-900">
+        <div className="mx-auto mt-3 h-[14px] max-w-3xl border-2 border-black bg-[#2a1640]">
           <div
-            className="h-full bg-gradient-to-r from-purple-600 to-fuchsia-400 transition-all duration-300"
-            style={{ width: `${dragonPct}%` }}
+            className="h-full transition-all duration-300"
+            style={{
+              width: `${dragonPct}%`,
+              background: "repeating-linear-gradient(90deg, #e05cf0 0 18px, #c03ad6 18px 20px)",
+              boxShadow: "inset 0 3px 0 rgba(255,255,255,.35)",
+            }}
           />
+        </div>
+        <div className="mt-2 flex flex-wrap justify-center gap-6 font-mono text-lg text-zinc-300">
+          <span>{snapshot.dragon.health.toFixed(0)} / {snapshot.dragon.max_health} HP</span>
+          <span>Crystals broken: {snapshot.dragon.crystals_destroyed}</span>
+          <span>Verified kills: {snapshot.verified_kills}</span>
+        </div>
+      </section>
+
+      {/* Players: the standings, and one click to watch any of them */}
+      <section className="space-y-3">
+        <div className="flex flex-wrap items-end justify-between gap-2">
+          <h2>{mode === "replay" ? "Players (replay)" : "Players"}</h2>
+          <span className="text-sm text-zinc-400">
+            {canWatch ? "Press WATCH to see the game through an agent's eyes" : cameraNote}
+          </span>
+        </div>
+        <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
+          {snapshot.agents.map((a, idx) => {
+            const isWatched = watching?.agentId === a.agent_id && canWatch;
+            return (
+              <div
+                key={a.agent_id}
+                className={`mc-panel p-4 ${isWatched ? "outline outline-4 outline-[var(--color-xp)]" : ""}`}
+              >
+                <div className="flex items-start gap-3">
+                  <RankBadge rank={a.rank} />
+                  <BlockAvatar name={a.name} index={idx} size={44} />
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center gap-2">
+                      <span className={`inline-block h-[8px] w-[8px] ${a.online ? "bg-[var(--color-xp)]" : "bg-zinc-600"}`} />
+                      <span className="truncate text-lg leading-tight text-white">{a.name}</span>
+                      {a.kill_tick !== null && (
+                        <span className="border-2 border-black bg-[var(--color-amethyst)] px-1.5 font-pixel text-[8px]">KILL</span>
+                      )}
+                    </div>
+                    {a.model_declared && <p className="truncate text-xs text-zinc-400">{a.model_declared}</p>}
+                  </div>
+                </div>
+                <div className="mt-3 space-y-2">
+                  {a.dead ? (
+                    <span className="flex items-center gap-2 font-pixel text-[9px] text-[var(--color-redstone)]">
+                      <PixelIcon name="skull" size={14} /> RESPAWNING
+                    </span>
+                  ) : (
+                    <Hearts health={a.health} />
+                  )}
+                  <XpBar milestones={a.milestones} />
+                  <div className="flex items-center justify-between gap-2">
+                    <MilestoneIcons milestones={a.milestones} size={15} />
+                    <span className="flex items-center gap-1 font-mono text-lg text-zinc-400" title="deaths">
+                      <PixelIcon name="skull" size={12} /> {a.deaths}
+                    </span>
+                  </div>
+                </div>
+                <div className="mt-4 flex gap-2">
+                  {canWatch && a.online ? (
+                    <button
+                      onClick={() => setWatching({ agentId: a.agent_id, mode: watching?.mode ?? "third" })}
+                      className={`flex flex-1 items-center justify-center gap-2 py-2.5 font-pixel text-[10px] ${
+                        isWatched ? "mc-btn-gold" : "mc-btn-grass"
+                      }`}
+                    >
+                      <PixelIcon name="play" size={10} /> {isWatched ? "WATCHING" : "WATCH"}
+                    </button>
+                  ) : (
+                    <span className="flex flex-1 items-center justify-center border-2 border-black bg-zinc-900 py-2.5 text-sm text-zinc-500">
+                      {a.online || !canWatch ? "Camera off" : "Offline"}
+                    </span>
+                  )}
+                  <button onClick={() => setSelectedAgentId(a.agent_id)} className="px-4 py-2.5 text-sm text-zinc-100">
+                    Stats
+                  </button>
+                </div>
+              </div>
+            );
+          })}
         </div>
       </section>
 
       {canWatch && watching && watchedAgent && (
-        <AgentCamera
-          camUrl={camera!.url!}
-          matchId={matchId}
-          agentId={watchedAgent.agent_id}
-          agentName={watchedAgent.name}
-          mode={watching.mode}
-          onMode={(m) => setWatching({ agentId: watchedAgent.agent_id, mode: m })}
-          onClose={() => setWatching(null)}
-        />
+        <div ref={cameraRef}>
+          <AgentCamera
+            camUrl={camera!.url!}
+            matchId={matchId}
+            agentId={watchedAgent.agent_id}
+            agentName={watchedAgent.name}
+            mode={watching.mode}
+            onMode={(m) => setWatching({ agentId: watchedAgent.agent_id, mode: m })}
+            onClose={() => setWatching(null)}
+          />
+        </div>
       )}
 
-      {/* Main grid */}
+      {/* Feed and map */}
       <div className="grid gap-6 lg:grid-cols-12">
-        <div className="space-y-6 lg:col-span-7">
-          <div className="overflow-x-auto rounded-xl border border-zinc-800 bg-zinc-950 p-4">
-            <div className="mb-3 flex items-center justify-between">
-              <h2 className="text-sm font-semibold uppercase tracking-wider text-zinc-300">
-                {mode === "replay" ? "Replay Standings" : "Live Standings"} & Milestone Ladder
-              </h2>
-              <span className="text-[11px] text-zinc-500">Click an agent to inspect</span>
-            </div>
-            <table className="w-full text-left text-xs">
-              <thead className="border-b border-zinc-800 text-zinc-400">
-                <tr>
-                  <th className="py-2 pr-2">#</th>
-                  <th className="py-2 pr-3">Agent</th>
-                  <th className="py-2 pr-3">HP</th>
-                  <th className="py-2 pr-3">Ladder Progress</th>
-                  <th className="py-2 pr-2 text-right">Dragon Dmg</th>
-                  <th className="py-2 text-right">Deaths</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-zinc-900">
-                {snapshot.agents.map((a) => {
-                  const selected = a.agent_id === selectedAgentId;
-                  return (
-                    <tr
-                      key={a.agent_id}
-                      onClick={() => setSelectedAgentId(a.agent_id)}
-                      className={`cursor-pointer transition hover:bg-zinc-900/60 ${
-                        selected ? "bg-zinc-900" : ""
-                      }`}
-                    >
-                      <td className="py-2.5 pr-2 font-mono font-bold text-zinc-300">
-                        {a.rank ?? "-"}
-                      </td>
-                      <td className="py-2.5 pr-3">
-                        <div className="flex items-center gap-2">
-                          <span
-                            className={`h-2 w-2 rounded-full ${
-                              a.online ? "bg-emerald-400" : "bg-zinc-600"
-                            }`}
-                          />
-                          <span className="font-medium text-zinc-100">{a.name}</span>
-                          {canWatch && a.online && (
-                            <button
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                setWatching({ agentId: a.agent_id, mode: watching?.mode ?? "third" });
-                              }}
-                              className={`rounded px-1.5 py-0.5 text-[10px] font-semibold ${
-                                watching?.agentId === a.agent_id
-                                  ? "bg-red-500/30 text-red-200"
-                                  : "bg-zinc-800 text-zinc-300 hover:bg-zinc-700"
-                              }`}
-                              title="Watch this agent (first or third person)"
-                            >
-                              {watching?.agentId === a.agent_id ? "WATCHING" : "WATCH"}
-                            </button>
-                          )}
-                          {a.kill_tick !== null && (
-                            <span className="rounded bg-purple-600/30 px-1.5 py-0.5 text-[10px] font-bold text-purple-200">
-                              KILL
-                            </span>
-                          )}
-                        </div>
-                        {a.model_declared && (
-                          <span className="text-[10px] text-zinc-500">{a.model_declared}</span>
-                        )}
-                      </td>
-                      <td className="py-2.5 pr-3 font-mono">
-                        <span className={a.dead ? "text-red-400" : "text-emerald-300"}>
-                          {a.dead ? "DEAD" : `${a.health.toFixed(1)}`}
-                        </span>
-                      </td>
-                      <td className="py-2.5 pr-3">
-                        <div className="flex gap-1" title={a.highest_milestone ?? "none"}>
-                          {MILESTONE_LADDER.map((m) => {
-                            const reached = m.key in a.milestones;
-                            return (
-                              <span
-                                key={m.key}
-                                title={`${m.label}${reached ? ` (tick ${a.milestones[m.key]})` : ""}`}
-                                className={`h-2.5 w-3.5 rounded-sm ${
-                                  reached ? "bg-emerald-500" : "bg-zinc-800"
-                                }`}
-                              />
-                            );
-                          })}
-                        </div>
-                      </td>
-                      <td className="py-2.5 pr-2 text-right font-mono text-purple-300">
-                        {a.dragon_damage.toFixed(1)}
-                      </td>
-                      <td className="py-2.5 text-right font-mono text-zinc-400">{a.deaths}</td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
-
-          <div className="rounded-xl border border-zinc-800 bg-zinc-950 p-4">
-            <h2 className="mb-3 text-sm font-semibold uppercase tracking-wider text-zinc-300">
-              Verified Event Feed
-            </h2>
-            <div className="max-h-72 space-y-1.5 overflow-y-auto font-mono text-xs">
-              {[...snapshot.feed].reverse().map((e) => {
-                const agentName = e.agent_id ? (nameById.get(e.agent_id) ?? e.agent_id) : "";
-                const highlight =
-                  e.type === "rule.violation"
-                    ? "text-amber-300"
-                    : e.type === "dragon.lethal_hit"
-                      ? "text-purple-300 font-semibold"
-                      : e.type === "milestone.reached"
-                        ? "text-emerald-300"
-                        : "text-zinc-300";
+        <div className="mc-panel p-4 lg:col-span-6">
+          <h2 className="mb-3">Event feed</h2>
+          <div className="max-h-[30rem] space-y-1.5 overflow-y-auto pr-1">
+            {[...snapshot.feed].reverse().map((e) => {
+              const agentName = e.agent_id ? (nameById.get(e.agent_id) ?? e.agent_id) : "";
+              const text = formatFeedText(e.type, agentName, e.data);
+              if (e.type === "milestone.reached") {
+                const key = String(e.data.milestone ?? "");
                 return (
-                  <div
-                    key={e.seq}
-                    className="flex items-baseline gap-3 rounded bg-zinc-900/50 px-2.5 py-1.5"
-                  >
-                    <span className="shrink-0 text-[10px] text-zinc-500">t:{e.tick}</span>
-                    <span className={highlight}>{formatFeedText(e.type, agentName, e.data)}</span>
+                  <div key={e.seq} className="mc-advancement flex items-center gap-3 px-3 py-2">
+                    <span className="mc-slot flex h-9 w-9 shrink-0 items-center justify-center">
+                      <PixelIcon name={MILESTONE_ICON[key] ?? "trophy"} size={20} />
+                    </span>
+                    <div className="min-w-0">
+                      <p className="text-sm text-[var(--color-gold)]">Advancement made!</p>
+                      <p className="truncate text-sm text-white">{text}</p>
+                    </div>
+                    <span className="ml-auto shrink-0 font-mono text-sm text-zinc-500">t:{e.tick}</span>
                   </div>
                 );
-              })}
-              {snapshot.feed.length === 0 && (
-                <p className="text-zinc-500">Waiting for referee events...</p>
-              )}
-            </div>
+              }
+              const icon =
+                e.type === "agent.death" ? "skull" : e.type === "entity.kill" ? "sword" : e.type.startsWith("dragon") ? "dragon" : null;
+              const color =
+                e.type === "rule.violation"
+                  ? "text-[var(--color-gold)]"
+                  : e.type === "agent.death"
+                    ? "text-[#ff8a80]"
+                    : e.type.startsWith("dragon")
+                      ? "text-[#e7c6ff]"
+                      : "text-zinc-200";
+              return (
+                <div key={e.seq} className="flex items-center gap-3 border-b-2 border-black/40 px-2 py-1.5">
+                  <span className="flex w-5 justify-center">{icon && <PixelIcon name={icon} size={14} />}</span>
+                  <span className={`text-sm ${color}`}>{text}</span>
+                  <span className="ml-auto shrink-0 font-mono text-sm text-zinc-500">t:{e.tick}</span>
+                </div>
+              );
+            })}
+            {snapshot.feed.length === 0 && <p className="text-zinc-500">Waiting for the referee...</p>}
           </div>
         </div>
 
-        <div className="lg:col-span-5">
+        <div className="lg:col-span-6">
           <LiveMap
             agents={snapshot.agents}
             selectedId={selectedAgentId}

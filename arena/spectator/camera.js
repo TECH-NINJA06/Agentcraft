@@ -123,6 +123,14 @@ class Camera {
       viewDistance: VIEW_DISTANCE + 1,
       hideErrors: true
     })
+    // What the HUD shows: inventory, health, food and level from the referee's log; the held item and
+    // armour live from what the observer sees of the agent.
+    this.logPath = info.log || path.join(RUNS_DIR, matchId, 'server', 'arena-logs', `${matchId}.jsonl`)
+    this.logOffset = null
+    this.logRest = ''
+    this.vitals = { health: null, food: null, xp_level: null, dead: false }
+    this.inventory = new Array(41).fill(null) // Bukkit slots: 0-8 hotbar, 9-35 main, 36-39 armour, 40 off hand
+    this.logTimer = setInterval(() => this.readLog(), 500)
     this.bot.once('spawn', () => this.bot.chat(`!cam ${info.token} ${agentId}`))
     this.bot.on('kicked', reason => { this.detail = typeof reason === 'string' ? reason : JSON.stringify(reason) })
     this.bot.on('error', e => { this.detail = e.message })
@@ -150,6 +158,76 @@ class Camera {
     if (this.viewers.size === 0 && Date.now() - this.idleSince > IDLE_MS) this.close('nobody watching')
   }
 
+  /** New lines of the match log: the agent's latest inventory and vitals. */
+  readLog () {
+    let fd
+    try {
+      const size = fs.statSync(this.logPath).size
+      if (this.logOffset === null) {
+        // Start near the end: the newest inventory and telemetry are what matter.
+        this.logOffset = Math.max(0, size - 8 * 1024 * 1024)
+        this.logRest = this.logOffset > 0 ? null : '' // null: skip the first, partial line
+      }
+      if (size < this.logOffset) this.logOffset = 0 // a new log
+      if (size === this.logOffset) return
+      const len = Math.min(size - this.logOffset, 4 * 1024 * 1024)
+      const buf = Buffer.alloc(len)
+      fd = fs.openSync(this.logPath, 'r')
+      fs.readSync(fd, buf, 0, len, this.logOffset)
+      this.logOffset += len
+      let text = buf.toString('utf8')
+      if (this.logRest === null) {
+        const nl = text.indexOf('\n')
+        text = nl >= 0 ? text.slice(nl + 1) : ''
+        this.logRest = ''
+      }
+      const lines = (this.logRest + text).split('\n')
+      this.logRest = lines.pop()
+      for (const line of lines) {
+        if (!line.includes(this.agentId)) continue
+        let e
+        try { e = JSON.parse(line) } catch { continue }
+        if (e.agent_id !== this.agentId) continue
+        if (e.type === 'agent.inventory') {
+          const inv = new Array(41).fill(null)
+          for (const it of e.data.items || []) if (it.slot >= 0 && it.slot < 41) inv[it.slot] = { name: it.item, count: it.n }
+          this.inventory = inv
+        } else if (e.type === 'agent.telemetry') {
+          this.vitals = { health: e.data.health, food: e.data.food, xp_level: e.data.xp_level, dead: !!e.data.dead }
+        }
+      }
+    } catch {
+      // no log yet, or it moved: try again next time
+    } finally {
+      if (fd !== undefined) fs.closeSync(fd)
+    }
+  }
+
+  hud () {
+    const t = this.target()
+    const eq = t?.equipment || []
+    const item = it => (it && it.name && it.name !== 'air' ? { name: it.name, count: it.count ?? 1 } : null)
+    const inv = this.inventory
+    const held = item(eq[0])
+    // the hotbar slot in hand is not sent to other players: the first one holding the held item
+    let selected = held ? inv.slice(0, 9).findIndex(s => s && s.name === held.name) : inv.slice(0, 9).findIndex(s => !s)
+    if (selected < 0) selected = 0
+    return {
+      player: this.targetName,
+      ...this.vitals,
+      held,
+      selected,
+      offhand: item(eq[1]) || inv[40],
+      armor: {
+        helmet: item(eq[5]) || inv[39],
+        chestplate: item(eq[4]) || inv[38],
+        leggings: item(eq[3]) || inv[37],
+        boots: item(eq[2]) || inv[36],
+      },
+      inventory: inv,
+    }
+  }
+
   translate (columnJson) {
     return this.map ? translateColumn(columnJson, this.map) : columnJson
   }
@@ -173,6 +251,7 @@ class Camera {
     this.state = 'ended'
     this.detail = why
     clearInterval(this.timer)
+    clearInterval(this.logTimer)
     for (const v of this.viewers) v.socket.disconnect(true)
     this.viewers.clear()
     try { this.bot.quit() } catch {}
@@ -339,7 +418,37 @@ app.disable('x-powered-by')
 app.set('strict routing', true) // /cam/.../first and /cam/.../first/ are different routes
 app.use(compression())
 app.get('/healthz', (req, res) => res.json({ ok: true, cameras: cameras.size }))
-// The viewer itself (three.js, textures, the chunk worker) is the same for every camera, so the
+// The viewer's page script draws chunk sections from y 0 to 255 only, the world height before 1.18;
+// worlds now go from -64 to 319, and agents spend a lot of time down there mining. It is served with the
+// two section loops widened. (The chunk worker already reads 1.18+ columns whole.)
+const VIEWER_SCRIPT = (() => {
+  const src = fs.readFileSync(path.join(VIEWER_PUBLIC, 'index.js'), 'utf8')
+  let patched = 0
+  const out = src.replace(/for\(let (\w)=0;\1<256;\1\+=16\)/g, (m, v) => { patched++; return `for(let ${v}=-64;${v}<320;${v}+=16)` })
+  if (patched !== 2) log(`viewer script: expected 2 section loops, found ${patched}; deep and high blocks may not show`)
+  return out
+})()
+app.get('/viewer/index.js', (req, res) => {
+  res.set('Cache-Control', 'public, max-age=86400').type('application/javascript').send(VIEWER_SCRIPT)
+})
+// The chunk worker finds a section as sections[y / 16], so section 0 is y 0; since 1.18 it is y -64, and
+// everything below y 0 was thrown away. It is served with the lookups counted from the column's minY.
+const VIEWER_WORKER = (() => {
+  const src = fs.readFileSync(path.join(VIEWER_PUBLIC, 'worker.js'), 'utf8')
+  let patched = 0
+  let out = src.replace(/(\w)\.sections\[Math\.floor\((\w)\/16\)\]/g, (m, c, y) => {
+    patched++
+    return `${c}.sections[Math.floor((${y}-(${c}.minY||0))/16)]`
+  })
+  // It also leaves out every face next to a block below y 0 (meant as the bottom of the world).
+  out = out.replace(/(\w)\.position\.y<0\)continue/g, (m, n) => { patched++; return `${n}.position.y<-64)continue` })
+  if (patched !== 4) log(`viewer worker: expected 4 height checks, found ${patched}; blocks below y 0 may not show`)
+  return out
+})()
+app.get('/viewer/worker.js', (req, res) => {
+  res.set('Cache-Control', 'public, max-age=86400').type('application/javascript').send(VIEWER_WORKER)
+})
+// The rest of the viewer (three.js, textures, the chunk worker) is the same for every camera, so the
 // browser caches it once.
 app.use('/viewer', express.static(VIEWER_PUBLIC, { maxAge: '7d', index: false }))
 
@@ -376,6 +485,37 @@ app.get('/cam/:matchId/:agentId/:mode/status', async (req, res) => {
   const why = await refusal(p.matchId, p.agentId)
   res.json(why ? { state: 'unavailable', agent: p.agentId, detail: why } : { state: 'idle', agent: p.agentId })
 })
+
+app.get('/cam/:matchId/:agentId/:mode/hud', (req, res) => {
+  const p = camParams(req, res)
+  if (!p) return
+  res.set('Cache-Control', 'no-store')
+  const camera = cameras.get(`${p.matchId}/${p.agentId}`)
+  if (!camera || camera.closed) return res.status(404).json({ error: 'no camera' })
+  res.json(camera.hud())
+})
+
+// Item icons for the HUD: the item sprite, or a face of the block for block items.
+const TEXTURES = path.join(VIEWER_PUBLIC, 'textures', '1.21.4')
+const iconCache = new Map()
+function iconFile (name) {
+  if (!/^[a-z0-9_]{1,64}$/.test(name)) return null
+  if (iconCache.has(name)) return iconCache.get(name)
+  const tries = [`items/${name}.png`, `blocks/${name}.png`, `blocks/${name}_front.png`, `blocks/${name}_side.png`,
+    `blocks/${name}_top.png`, `blocks/${name.replace(/_(slab|stairs|wall|fence|fence_gate|pressure_plate|button)$/, '')}.png`,
+    `blocks/${name.replace(/_(slab|stairs|wall|fence|fence_gate|pressure_plate|button)$/, '')}_planks.png`]
+  const hit = tries.map(t => path.join(TEXTURES, t)).find(f => fs.existsSync(f)) || null
+  iconCache.set(name, hit)
+  return hit
+}
+app.get('/icon/:name.png', (req, res) => {
+  const f = iconFile(req.params.name)
+  if (!f) return res.status(404).end()
+  res.set('Cache-Control', 'public, max-age=86400').sendFile(f)
+})
+app.use('/hud', express.static(path.join(TEXTURES, 'gui', 'sprites', 'hud'), { maxAge: '7d' }))
+app.get('/hud-inventory.png', (req, res) =>
+  res.set('Cache-Control', 'public, max-age=86400').sendFile(path.join(TEXTURES, 'gui', 'container', 'inventory.png')))
 
 // socket.io lives under each camera's own path (/cam/<match>/<agent>/<mode>/socket.io/), which is where
 // the viewer's page looks for it; the path is turned into query parameters for one engine.

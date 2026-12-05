@@ -22,31 +22,25 @@ export function AgentCamera({
 }) {
   const src = `${camUrl.replace(/\/$/, "")}/cam/${encodeURIComponent(matchId)}/${encodeURIComponent(agentId)}/${mode}/`;
   return (
-    <section className="overflow-hidden rounded-xl border border-zinc-800 bg-zinc-950">
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-zinc-800 px-4 py-2.5">
-        <div className="flex items-center gap-2">
-          <span className="h-2 w-2 animate-pulse rounded-full bg-red-500" />
-          <h2 className="text-sm font-semibold text-zinc-100">Watching {agentName}</h2>
+    <section className="mc-panel overflow-hidden">
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b-4 border-black bg-[#1d1d22] px-4 py-3">
+        <div className="flex items-center gap-3">
+          <span className="mc-live-dot inline-block" />
+          <span className="font-pixel text-[10px] text-[var(--color-redstone)]">REC</span>
+          <h2 className="!text-[12px] !text-white">Watching {agentName}</h2>
         </div>
         <div className="flex items-center gap-2">
-          <div className="flex gap-1 rounded-lg bg-zinc-900 p-1 text-xs">
-            {(["first", "third"] as CameraMode[]).map((m) => (
-              <button
-                key={m}
-                onClick={() => onMode(m)}
-                className={`rounded-md px-2.5 py-1 transition ${
-                  mode === m ? "bg-emerald-600 font-medium text-white" : "text-zinc-400 hover:text-zinc-200"
-                }`}
-              >
-                {m === "first" ? "First person" : "Third person"}
-              </button>
-            ))}
-          </div>
-          <button
-            onClick={onClose}
-            className="rounded-lg border border-zinc-800 px-2 py-1 text-xs text-zinc-400 hover:text-white"
-          >
-            Close
+          {(["third", "first"] as CameraMode[]).map((m) => (
+            <button
+              key={m}
+              onClick={() => onMode(m)}
+              className={`px-4 py-2 text-sm ${mode === m ? "mc-btn-grass" : "text-zinc-200"}`}
+            >
+              {m === "first" ? "Their eyes" : "Behind them"}
+            </button>
+          ))}
+          <button onClick={onClose} className="px-3 py-2 text-sm text-zinc-200" title="Stop watching">
+            ✕
           </button>
         </div>
       </div>
@@ -54,7 +48,7 @@ export function AgentCamera({
         key={src}
         src={src}
         title={`${agentName} camera`}
-        className="aspect-video max-h-[70vh] w-full bg-black"
+        className="block aspect-video max-h-[72vh] w-full bg-black"
         allow="fullscreen"
       />
     </section>

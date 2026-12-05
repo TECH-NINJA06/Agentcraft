@@ -209,7 +209,8 @@ export async function writeServer (dir, match, { acceptEula, inContainer = false
       version: match.version,
       names: cameraNames(match),
       token: match.camera_token,
-      agents: match.agents.map(a => ({ agent_id: a.agent_id, mc_username: a.mc_username }))
+      agents: match.agents.map(a => ({ agent_id: a.agent_id, mc_username: a.mc_username })),
+      log: resolve(p.log(match)) // the camera's HUD reads inventory and health from it
     }, null, 2) + '\n')
   } else {
     rmSync(p.camera, { force: true })

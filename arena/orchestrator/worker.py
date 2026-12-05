@@ -201,6 +201,8 @@ def prepare_server_dir(
             "names": observers["names"],
             "token": observers["token"],
             "agents": [{"agent_id": a["agent_id"], "mc_username": a["mc_username"]} for a in spec["agents"]],
+            # the camera's HUD reads the agents' inventory and health from here
+            "log": str(server_dir / "arena-logs" / f"{match_id}.jsonl"),
         }, indent=2) + "\n", encoding="utf-8")
     else:
         cam.unlink(missing_ok=True)

@@ -25,6 +25,25 @@
       #msg.hidden { display: none; }
       #msg div { background: rgba(9, 9, 11, 0.8); padding: 14px 18px; border-radius: 10px; border: 1px solid #27272a; max-width: 420px; }
       #msg button { pointer-events: auto; margin-top: 10px; background: #27272a; color: #e4e4e7; border: 0; padding: 6px 12px; border-radius: 6px; cursor: pointer; }
+      /* ---- game HUD: the agent's hotbar, health, food, armour, level; E opens its inventory ---- */
+      #hud { position: fixed; left: 50%; bottom: 6px; z-index: 3; transform: translateX(-50%); pointer-events: none; display: none; }
+      #hud.on { display: block; }
+      #hud img, #inv img, #crosshair { image-rendering: pixelated; }
+      .abs { position: absolute; }
+      .count { position: absolute; color: #fff; font: bold var(--fs) monospace; text-shadow: var(--sh) var(--sh) 0 #3f3f3f; line-height: 1; }
+      #lvl { position: absolute; left: 50%; transform: translateX(-50%); color: #80ff20; font: bold var(--lfs) monospace;
+             text-shadow: 2px 0 #000, -2px 0 #000, 0 2px #000, 0 -2px #000; }
+      #hand { position: fixed; right: 9%; bottom: -2%; z-index: 2; pointer-events: none; display: none; image-rendering: pixelated;
+              transform: rotate(-18deg); filter: drop-shadow(6px 6px 0 rgba(0,0,0,.35)); animation: bob 2.4s ease-in-out infinite; }
+      @keyframes bob { 50% { transform: rotate(-18deg) translateY(10px); } }
+      #crosshair { position: fixed; left: 50%; top: 50%; transform: translate(-50%, -50%); z-index: 3; display: none; pointer-events: none; }
+      #invbtn { position: fixed; right: 12px; top: 12px; z-index: 4; display: none; background: #3c3c44; color: #fff; border: 2px solid #000;
+                box-shadow: inset 2px 2px 0 rgba(255,255,255,.25), inset -2px -2px 0 rgba(0,0,0,.4); padding: 8px 12px; font: 13px monospace; cursor: pointer; }
+      #inv { position: fixed; left: 50%; top: 50%; transform: translate(-50%, -50%); z-index: 5; display: none; }
+      #inv.on { display: block; }
+      #invshade { position: fixed; inset: 0; background: rgba(0,0,0,.55); z-index: 4; display: none; }
+      #invshade.on { display: block; }
+      #invname { position: absolute; color: #fff; font: bold var(--fs) monospace; text-align: center; text-shadow: 1px 1px 0 #000; }
     </style>
   </head>
   <body>
@@ -35,6 +54,12 @@
       <a id="first">First person</a>
       <a id="third">Third person</a>
     </div>
+    <div id="crosshair"></div>
+    <img id="hand" alt="" />
+    <div id="hud"></div>
+    <button id="invbtn" title="Inventory (E)">Inventory (E)</button>
+    <div id="invshade"></div>
+    <div id="inv"></div>
     <div id="msg"><div><span id="msgtext">Starting the camera…</span><br /><button id="retry" hidden>Try again</button></div></div>
     <script>
       ;(function () {
@@ -74,6 +99,109 @@
         }
         poll()
         setInterval(poll, 2000)
+      })()
+    </script>
+    <script>
+      // ---- game HUD ----
+      ;(function () {
+        var parts = location.pathname.split('/')
+        var base = '/cam/' + parts[2] + '/' + parts[3] + '/' + parts[4] + '/'
+        var firstPerson = parts[4] === 'first'
+        var hud = document.getElementById('hud'), inv = document.getElementById('inv')
+        var shade = document.getElementById('invshade'), btn = document.getElementById('invbtn')
+        var cross = document.getElementById('crosshair')
+        var S = 3, last = null, open = false
+        var ARMOR = { leather: [1, 3, 2, 1], chainmail: [2, 5, 4, 1], iron: [2, 6, 5, 2], golden: [2, 5, 3, 1], diamond: [3, 8, 6, 3], netherite: [3, 8, 6, 3] }
+        function scale () { S = Math.max(2, Math.min(4, Math.floor(window.innerWidth / 480))) }
+        function el (tag, cls, css) { var e = document.createElement(tag); if (cls) e.className = cls; if (css) e.style.cssText = css; return e }
+        function px (v) { return (v * S) + 'px' }
+        function sprite (name, x, y, w, h) {
+          var i = el('img', 'abs'); i.src = '/hud/' + name + '.png'
+          i.style.left = px(x); i.style.top = px(y); i.style.width = px(w); i.style.height = px(h); return i
+        }
+        function item (it, x, y, parent) {
+          if (!it) return
+          var i = el('img', 'abs'); i.src = '/icon/' + it.name + '.png'; i.title = it.name.replace(/_/g, ' ') + (it.count > 1 ? ' x' + it.count : '')
+          i.style.left = px(x); i.style.top = px(y); i.style.width = px(16); i.style.height = px(16)
+          i.onerror = function () { var t = el('div', 'abs', 'background:#555;color:#fff;font:bold ' + (5 * S) + 'px monospace;display:flex;align-items:center;justify-content:center;overflow:hidden')
+            t.style.left = px(x); t.style.top = px(y); t.style.width = px(16); t.style.height = px(16); t.textContent = it.name.slice(0, 3); i.replaceWith(t) }
+          parent.appendChild(i)
+          if (it.count > 1) { var c = el('div', 'count'); c.textContent = it.count; c.style.right = 'auto'
+            c.style.left = px(x + 17 - String(it.count).length * 6); c.style.top = px(y + 9); parent.appendChild(c) }
+        }
+        function armorPoints (a) {
+          var pts = 0, order = ['helmet', 'chestplate', 'leggings', 'boots']
+          order.forEach(function (slot, k) { var it = a[slot]; if (!it) return
+            if (it.name === 'turtle_helmet') { pts += 2; return }
+            var m = it.name.split('_')[0]; if (ARMOR[m] && it.name.endsWith(slot)) pts += ARMOR[m][k] })
+          return pts
+        }
+        function drawHud (h) {
+          hud.innerHTML = ''
+          hud.style.width = px(182); hud.style.height = px(22)
+          hud.style.setProperty('--fs', (7 * S) + 'px'); hud.style.setProperty('--sh', Math.max(1, S / 2) + 'px'); hud.style.setProperty('--lfs', (8 * S) + 'px')
+          hud.appendChild(sprite('hotbar', 0, 0, 182, 22))
+          hud.appendChild(sprite('hotbar_selection', -1 + 20 * h.selected, -1, 24, 23))
+          for (var i = 0; i < 9; i++) item(h.inventory[i], 3 + 20 * i, 3, hud)
+          if (h.offhand) { hud.appendChild(sprite('hotbar_offhand_left', -29, -1, 29, 24)); item(h.offhand, -26, 3, hud) }
+          hud.appendChild(sprite('experience_bar_background', 0, -7, 182, 5))
+          if (h.xp_level != null) { var l = el('div'); l.id = 'lvl'; l.textContent = h.xp_level; l.style.top = px(-16); if (h.xp_level > 0) hud.appendChild(l) }
+          var hp = h.health == null ? 20 : Math.round(h.health), food = h.food == null ? 20 : h.food
+          for (var k = 0; k < 10; k++) {
+            hud.appendChild(sprite('heart/container', 8 * k, -17, 9, 9))
+            if (hp >= 2 * k + 2) hud.appendChild(sprite('heart/full', 8 * k, -17, 9, 9))
+            else if (hp === 2 * k + 1) hud.appendChild(sprite('heart/half', 8 * k, -17, 9, 9))
+            var fx = 182 - 9 - 8 * k
+            hud.appendChild(sprite('food_empty', fx, -17, 9, 9))
+            if (food >= 2 * k + 2) hud.appendChild(sprite('food_full', fx, -17, 9, 9))
+            else if (food === 2 * k + 1) hud.appendChild(sprite('food_half', fx, -17, 9, 9))
+          }
+          var ap = armorPoints(h.armor)
+          if (ap > 0) for (var a = 0; a < 10; a++) hud.appendChild(sprite(ap >= 2 * a + 2 ? 'armor_full' : ap === 2 * a + 1 ? 'armor_half' : 'armor_empty', 8 * a, -27, 9, 9))
+        }
+        function drawInv (h) {
+          inv.innerHTML = ''
+          inv.style.width = px(176); inv.style.height = px(166)
+          inv.style.setProperty('--fs', (7 * S) + 'px'); inv.style.setProperty('--sh', Math.max(1, S / 2) + 'px')
+          var bg = el('div', 'abs', 'left:0;top:0;width:' + px(176) + ';height:' + px(166) + ";background:url('/hud-inventory.png') 0 0/" + px(256) + ' ' + px(256) + ';image-rendering:pixelated')
+          inv.appendChild(bg)
+          for (var i = 0; i < 9; i++) item(h.inventory[i], 8 + 18 * i, 142, inv)
+          for (var k = 0; k < 27; k++) item(h.inventory[9 + k], 8 + 18 * (k % 9), 84 + 18 * Math.floor(k / 9), inv)
+          item(h.armor.helmet, 8, 8, inv); item(h.armor.chestplate, 8, 26, inv); item(h.armor.leggings, 8, 44, inv); item(h.armor.boots, 8, 62, inv)
+          item(h.offhand, 77, 62, inv)
+          var n = el('div'); n.id = 'invname'; n.textContent = h.player || decodeURIComponent(parts[3])
+          n.style.left = px(26); n.style.top = px(36); n.style.width = px(49); inv.appendChild(n)
+        }
+        function toggle (v) { open = v === undefined ? !open : v; inv.className = open ? 'on' : ''; shade.className = open ? 'on' : ''; if (open && last) drawInv(last) }
+        btn.onclick = function () { toggle() }
+        shade.onclick = function () { toggle(false) }
+        window.addEventListener('keydown', function (e) { if (e.key === 'e' || e.key === 'E') toggle(); if (e.key === 'Escape') toggle(false) })
+        window.addEventListener('resize', function () { scale(); if (last) { drawHud(last); if (open) drawInv(last) } })
+        scale()
+        cross.style.width = px(15); cross.style.height = px(15)
+        cross.style.background = "url('/hud/crosshair.png') 0 0/100% 100%"
+        function poll () {
+          fetch(base + 'hud', { cache: 'no-store' }).then(function (r) { return r.ok ? r.json() : null }).then(function (h) {
+            var on = !!h && !h.dead
+            hud.className = on ? 'on' : ''
+            btn.style.display = h ? 'block' : 'none'
+            cross.style.display = on && firstPerson ? 'block' : 'none'
+            // first person: what the agent holds, where the game draws it
+            var hand = document.getElementById('hand')
+            if (on && firstPerson && h.held) {
+              var src = '/icon/' + h.held.name + '.png'
+              if (hand.getAttribute('src') !== src) hand.setAttribute('src', src)
+              hand.style.width = hand.style.height = px(56)
+              hand.style.display = 'block'
+            } else hand.style.display = 'none'
+            if (!h) return
+            if (h.player) document.getElementById('agent').textContent = h.player
+            var key = JSON.stringify(h)
+            if (key !== JSON.stringify(last)) { last = h; drawHud(h); if (open) drawInv(h) }
+          }).catch(function () {})
+        }
+        poll()
+        setInterval(poll, 400)
       })()
     </script>
     <script src="index.js"></script>

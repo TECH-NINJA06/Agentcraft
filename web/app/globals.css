@@ -1,26 +1,240 @@
 @import "tailwindcss";
 
+/*
+ * Block-game theme. Everything here is original: CSS-drawn bevels and patterns in a stone / grass / dirt
+ * palette, no game textures or logos. Components keep their Tailwind classes; the theme re-skins the
+ * palette (zinc = stone, emerald = grass) and squares every corner.
+ */
+@theme {
+  --color-zinc-50: #fafafa;
+  --color-zinc-100: #f2f2f2;
+  --color-zinc-200: #e0e0e0;
+  --color-zinc-300: #c6c6c6;
+  --color-zinc-400: #a8a8ad;
+  --color-zinc-500: #8a8a90;
+  --color-zinc-600: #6c6c72;
+  --color-zinc-700: #4e4e55;
+  --color-zinc-800: #3a3a41;
+  --color-zinc-900: #1d1d22;
+  --color-zinc-950: #2a2a30;
+
+  --color-emerald-200: #c4f5a8;
+  --color-emerald-300: #92e86c;
+  --color-emerald-400: #74d14d;
+  --color-emerald-500: #5bb33b;
+  --color-emerald-600: #44912b;
+  --color-emerald-700: #336f20;
+  --color-emerald-950: #12260b;
+
+  --color-grass: #5bb33b;
+  --color-grass-dark: #3c7a26;
+  --color-dirt: #7a5232;
+  --color-dirt-dark: #5a3b22;
+  --color-gold: #f2c744;
+  --color-redstone: #e0352b;
+  --color-diamond: #5fe3dc;
+  --color-amethyst: #b07ae8;
+  --color-xp: #7ef542;
+
+  --radius-xs: 0px;
+  --radius-sm: 0px;
+  --radius-md: 0px;
+  --radius-lg: 0px;
+  --radius-xl: 0px;
+  --radius-2xl: 0px;
+
+  --font-sans: var(--font-body), ui-sans-serif, system-ui, sans-serif;
+  --font-mono: var(--font-digits), ui-monospace, monospace;
+  --font-pixel: var(--font-title), var(--font-body), monospace;
+}
+
 :root {
-  --background: #ffffff;
-  --foreground: #171717;
+  --background: #131316;
+  --foreground: #f2f2f2;
+  --bevel-light: #55555d;
+  --bevel-dark: #151518;
+  --outline: #08080a;
 }
 
-@theme inline {
-  --color-background: var(--background);
-  --color-foreground: var(--foreground);
-  --font-sans: var(--font-geist-sans);
-  --font-mono: var(--font-geist-mono);
-}
-
-@media (prefers-color-scheme: dark) {
-  :root {
-    --background: #0a0a0a;
-    --foreground: #ededed;
-  }
+html {
+  color-scheme: dark;
 }
 
 body {
-  background: var(--background);
   color: var(--foreground);
-  font-family: Arial, Helvetica, sans-serif;
+  font-family: var(--font-sans);
+  /* deepslate-like checker, two tones, 32 px tiles */
+  background-color: var(--background);
+  background-image:
+    linear-gradient(45deg, rgba(255, 255, 255, 0.018) 25%, transparent 25%, transparent 75%, rgba(255, 255, 255, 0.018) 75%),
+    linear-gradient(45deg, rgba(255, 255, 255, 0.018) 25%, transparent 25%, transparent 75%, rgba(255, 255, 255, 0.018) 75%);
+  background-size: 32px 32px;
+  background-position: 0 0, 16px 16px;
+  image-rendering: pixelated;
+}
+
+/* Numbers and ids in the pixel digit font read small: bring them up to the body size. */
+.font-mono {
+  font-size-adjust: ex-height 0.56;
+  letter-spacing: 0.02em;
+}
+
+h1,
+h2,
+.font-pixel {
+  font-family: var(--font-pixel);
+  letter-spacing: 0.04em;
+  line-height: 1.6;
+  text-shadow: 2px 2px 0 rgba(0, 0, 0, 0.55);
+}
+
+h2 {
+  font-size: 11px !important;
+  color: var(--color-zinc-200);
+}
+
+/* ---- panels: raised stone blocks ------------------------------------------------------------------ */
+
+.rounded-xl.border,
+.mc-panel {
+  border: 3px solid var(--outline) !important;
+  background-color: var(--color-zinc-950);
+  box-shadow:
+    inset 3px 3px 0 var(--bevel-light),
+    inset -3px -3px 0 var(--bevel-dark),
+    0 6px 0 rgba(0, 0, 0, 0.35);
+}
+
+input[type="checkbox"],
+input[type="radio"],
+input[type="range"] {
+  accent-color: var(--color-grass);
+}
+
+/* sunken slots: inputs, wells */
+input:not([type="checkbox"]):not([type="radio"]):not([type="range"]),
+select,
+textarea,
+.mc-slot {
+  border: 2px solid var(--outline) !important;
+  background-color: #141417 !important;
+  box-shadow:
+    inset 2px 2px 0 #0a0a0c,
+    inset -2px -2px 0 #3b3b42;
+}
+
+input:focus,
+select:focus,
+textarea:focus {
+  outline: 2px solid var(--color-grass) !important;
+  outline-offset: 0;
+}
+
+/* ---- buttons: stone, with grass for the main action ---------------------------------------------- */
+
+button,
+a.rounded-lg,
+.mc-btn {
+  font-family: var(--font-sans);
+  text-shadow: 1px 1px 0 rgba(0, 0, 0, 0.6);
+  transition: transform 60ms ease, filter 60ms ease;
+}
+
+button:not(.mc-plain),
+a.rounded-lg,
+.mc-btn {
+  border: 2px solid var(--outline) !important;
+  box-shadow:
+    inset 2px 2px 0 rgba(255, 255, 255, 0.22),
+    inset -2px -3px 0 rgba(0, 0, 0, 0.38);
+}
+
+button:not(.mc-plain):not([class*="bg-"]) {
+  background-color: #4a4a52;
+}
+
+button:not(.mc-plain):hover:not(:disabled),
+a.rounded-lg:hover,
+.mc-btn:hover {
+  filter: brightness(1.15);
+}
+
+button:not(.mc-plain):active:not(:disabled),
+.mc-btn:active {
+  transform: translateY(1px);
+  box-shadow:
+    inset -2px -2px 0 rgba(255, 255, 255, 0.15),
+    inset 2px 3px 0 rgba(0, 0, 0, 0.45);
+}
+
+.mc-btn-grass {
+  background: linear-gradient(#5fbf3d, #44912b) !important;
+  color: #fff !important;
+}
+
+.mc-btn-gold {
+  background: linear-gradient(#f6d35b, #d9a521) !important;
+  color: #2b1d00 !important;
+  text-shadow: none !important;
+}
+
+/* ---- decorations --------------------------------------------------------------------------------- */
+
+/* a strip of grass on dirt along the top or bottom of something */
+.mc-grass-strip {
+  height: 22px;
+  background:
+    linear-gradient(to bottom, #6fcf45 0 6px, #4fa531 6px 10px, transparent 10px),
+    repeating-linear-gradient(90deg, #7a5232 0 8px, #6b4629 8px 16px, #84593a 16px 24px, #5f3e24 24px 32px);
+  box-shadow: inset 0 -4px 0 rgba(0, 0, 0, 0.25);
+  image-rendering: pixelated;
+}
+
+.mc-grass-strip::after {
+  content: "";
+  display: block;
+  height: 4px;
+  margin-top: 6px;
+  background: repeating-linear-gradient(90deg, #4fa531 0 4px, transparent 4px 12px, #4fa531 12px 16px, transparent 16px 28px);
+}
+
+.mc-title-shadow {
+  text-shadow:
+    3px 3px 0 #1a1a1a,
+    0 0 18px rgba(116, 209, 77, 0.25);
+}
+
+/* blinking "live" square */
+@keyframes mc-blink {
+  50% {
+    opacity: 0.25;
+  }
+}
+
+.mc-live-dot {
+  width: 10px;
+  height: 10px;
+  background: var(--color-redstone);
+  box-shadow: 0 0 8px var(--color-redstone);
+  animation: mc-blink 1.2s steps(2, start) infinite;
+}
+
+/* advancement-style rows in the feed */
+.mc-advancement {
+  border: 2px solid var(--outline);
+  background: #212126;
+  box-shadow:
+    inset 2px 2px 0 #3e3e46,
+    inset -2px -2px 0 #121214;
+}
+
+/* thin pixel scrollbars */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: #55555d #1d1d22;
+}
+
+::selection {
+  background: var(--color-grass);
+  color: #fff;
 }
