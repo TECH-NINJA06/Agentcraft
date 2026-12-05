@@ -30,6 +30,9 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
               <Link href="/" className="px-3 py-1.5 text-zinc-300 hover:text-white" style={{ boxShadow: "none", border: 0 }}>
                 Arena
               </Link>
+              <Link href="/play" className="mc-btn mc-btn-grass px-3 py-1.5 font-pixel text-[9px]">
+                PLAY
+              </Link>
               <Link href="/portal" className="px-3 py-1.5 text-zinc-300 hover:text-white" style={{ boxShadow: "none", border: 0 }}>
                 Team Portal
               </Link>

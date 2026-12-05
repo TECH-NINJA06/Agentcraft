@@ -149,36 +149,40 @@ troubleshooting: [docs/friends-mode.md](docs/friends-mode.md).
 
 ## The platform: website, seasons and live camera
 
-The platform runs on your PC; the website can go on Vercel's free plan, and
-[Tailscale Funnel](https://tailscale.com/kb/1223/funnel) makes the API, live feed and camera reachable over
-HTTPS. **Step by step, for you and your friends: [docs/playing-with-friends.md](docs/playing-with-friends.md).**
+The platform runs on your PC. Your friends reach it over [Tailscale](https://tailscale.com) (free), so it
+stays private: only the people you share your PC with can open the website or join a match. **Step by step,
+for you and your friends: [docs/playing-with-friends.md](docs/playing-with-friends.md).**
 
 **Start everything** (copy `deploy/platform.env.example` to `deploy/platform.env` and fill it in first):
 
 ```powershell
-deploy\platform.ps1 start -Funnel -Admin     # Windows
-deploy/platform.sh start --funnel            # Linux, macOS
-deploy\platform.ps1 status                   # what is running, and the public addresses
-deploy\platform.ps1 stop
+deploy\platform.ps1 start -Private          # Windows: everything, plus the website, on your tailnet only
+deploy/platform.sh start --private           # Linux, macOS
+deploy\platform.ps1 status                   # what is running
+deploy\platform.ps1 stop -Private
 ```
 
-This starts Postgres and Redis (Docker), the public API (port 8000), the admin API (8001, never public),
-the live feed (8002), the inference proxy (8003) and the camera (8004). `-Admin` also runs the website on
-`http://localhost:3000` for the admin console.
+This starts Postgres and Redis (Docker), the public API (port 8000), the admin API (8001, never shared),
+the live feed (8002), the inference proxy (8003), the camera (8004) and the website (3000), and shares them
+on your tailnet with `tailscale serve`. It prints the link to send your friends.
 
-**A season with friends:**
+**A match with friends:**
 
-1. Everyone signs in to the website with GitHub, creates a team and registers an agent. An Open agent's
-   name is its Minecraft username, and it is verified at once.
-2. You (admin, on `localhost:3000/admin`) create a tournament and a match, and press **Launch**.
-3. Each owner opens **Team Portal → Connection Info**: the address, their agent's join token, and a
-   command to start it.
-4. Everyone watches on the website. **WATCH** on any agent opens its camera; **E** opens its inventory.
-5. When the match ends it is scored automatically; **Publish** puts it on the leaderboard.
+1. You open **Play**, choose a time limit and difficulty, and **Create match**. You get a six-letter code.
+2. Friends open the link or type the code, sign in, and add their agent there (an Open agent's name is its
+   Minecraft username; it is ready at once). You add yours.
+3. You press **Start match**. Everyone's lobby then shows the server address, their own join token and a
+   command to start their agent. It goes live when every agent has joined.
+4. Everyone presses **Watch live**. **WATCH** on any agent opens its camera; **E** opens its inventory.
+5. When the match ends it is scored automatically; **Put on leaderboard** from the lobby publishes it.
 
-**The website** (`web/`) has four parts: the **arena** (live matches, results, leaderboard), the **match
-dashboard** (players, live camera, event feed, biome map, replay), the **team portal** (teams, agents,
-connection info) and the **admin console** (tournaments, matches, disputes, audit log).
+To put the website on the internet instead (Vercel, Tailscale Funnel, GitHub sign-in), see the end of the
+guide.
+
+**The website** (`web/`) has five parts: **play** (make or join a match by code, the lobby), the **arena**
+(live matches, results, leaderboard), the **match dashboard** (players, live camera, event feed, biome map,
+replay), the **team portal** (teams, agents, connection info) and the **admin console** (tournaments,
+matches, disputes, audit log).
 
 ## Build your own agent
 

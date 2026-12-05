@@ -13,7 +13,9 @@ from fastapi import Depends, FastAPI, Header, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, Response
 import httpx
-from pydantic import BaseModel
+from typing import Literal
+
+from pydantic import BaseModel, Field
 from sqlalchemy import bindparam, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -291,9 +293,11 @@ async def auth_github(body: GitHubAuthIn, db: AsyncSession = Depends(get_db)):
             )
             profile = gh_user.json()
             github_id = str(profile["id"])
+            display_name = profile.get("login") or github_id
             email = email or profile.get("email")
     elif DEV_AUTH:
         github_id = body.code.removeprefix("dev:").strip() or "dev_user"
+        display_name = github_id
     else:
         raise HTTPException(status_code=501, detail="github oauth not configured")
 
@@ -302,13 +306,14 @@ async def auth_github(body: GitHubAuthIn, db: AsyncSession = Depends(get_db)):
     ).mappings().first()
     if existing:
         token = await _new_session(db, existing["id"])
+        await db.execute(text("UPDATE users SET display_name = :n WHERE id = :id"), {"n": display_name, "id": existing["id"]})
         await db.commit()
         return {"token": token, "user": dict(existing)}
 
     uid = new_id("u")
     await db.execute(
-        text("INSERT INTO users (id, email, github_id) VALUES (:id, :email, :gh)"),
-        {"id": uid, "email": email, "gh": github_id},
+        text("INSERT INTO users (id, email, github_id, display_name) VALUES (:id, :email, :gh, :n)"),
+        {"id": uid, "email": email, "gh": github_id, "n": display_name},
     )
     token = await _new_session(db, uid)
     await db.commit()
@@ -1298,6 +1303,245 @@ async def get_match_camera(match_id: str, db: AsyncSession = Depends(get_db)):
     if view["state"] in FINAL_STATES or not (RUNS_DIR / match_id / "camera.json").is_file():
         return {"available": False, "reason": "not_running", "url": None}
     return {"available": True, "reason": None, "url": CAMERA_URL}
+
+
+# ---- Hosted matches ("rooms"): a player makes a match on the website, friends join it with a code ------
+
+ROOM_MAX_AGENTS = int(os.environ.get("ARENA_ROOM_MAX_AGENTS", "8"))
+ADMIN_API_URL = os.environ.get("ARENA_ADMIN_API_URL", "http://127.0.0.1:8001")
+CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"  # no 0/O, 1/I: codes are read out loud
+
+
+class RoomCreateIn(BaseModel):
+    name: str = Field(default="", max_length=60)
+    hours: float = Field(default=2.0, ge=0.25, le=12)
+    difficulty: Literal["easy", "normal", "hard"] = "normal"
+
+
+class RoomAgentIn(BaseModel):
+    agent_id: str
+
+
+async def optional_user(authorization: str | None = Header(default=None), db: AsyncSession = Depends(get_db)) -> dict | None:
+    if not authorization:
+        return None
+    try:
+        return await current_user(authorization, db)
+    except HTTPException:
+        return None
+
+
+async def _room(db: AsyncSession, code: str) -> dict:
+    row = (
+        await db.execute(
+            text(
+                "SELECT m.id AS match_id, m.state, m.join_code, m.host_user_id, t.name, t.max_duration, "
+                "t.rules_json, COALESCE(u.display_name, u.github_id) AS host_name "
+                "FROM matches m JOIN tournaments t ON m.tournament_id = t.id "
+                "LEFT JOIN users u ON u.id = m.host_user_id WHERE m.join_code = :c"
+            ),
+            {"c": code.strip().upper()},
+        )
+    ).mappings().first()
+    if not row:
+        raise HTTPException(status_code=404, detail="no match with that code")
+    return dict(row)
+
+
+async def _admin_call(method: str, path: str, body: dict | None = None) -> dict:
+    """Launching and stopping servers is the admin service's job; hosts ask it through here."""
+    if not ADMIN_TOKEN:
+        raise HTTPException(status_code=503, detail="the platform has no admin token configured")
+    async with httpx.AsyncClient(timeout=60.0) as client:
+        r = await client.request(method, f"{ADMIN_API_URL}/v1/admin/{path}", json=body,
+                                 headers={"X-Admin-Token": ADMIN_TOKEN})
+    if r.status_code >= 400:
+        detail = r.json().get("detail") if r.headers.get("content-type", "").startswith("application/json") else r.text
+        raise HTTPException(status_code=r.status_code, detail=detail or "the admin service refused")
+    return r.json()
+
+
+async def _room_launched(room: dict) -> bool:
+    """The host pressed Start: the server is booting or running, even before the match row says so."""
+    try:
+        runtime = await read_runtime_from_redis(room["match_id"])
+    except Exception:
+        return False
+    return bool(runtime and runtime.get("status") in ("starting", "running"))
+
+
+async def _room_view(db: AsyncSession, room: dict, user: dict | None) -> dict:
+    agents = (
+        await db.execute(
+            text(
+                "SELECT a.id AS agent_id, a.name, a.division, a.model_declared, t.name AS team_name, "
+                "COALESCE(u.display_name, u.github_id) AS owner_name, t.owner_id "
+                "FROM match_agents ma JOIN agents a ON a.id = ma.agent_id JOIN teams t ON t.id = a.team_id "
+                "LEFT JOIN users u ON u.id = t.owner_id WHERE ma.match_id = :m ORDER BY a.name"
+            ),
+            {"m": room["match_id"]},
+        )
+    ).mappings().all()
+    uid = user["id"] if user else None
+    rules = room["rules_json"] if isinstance(room["rules_json"], dict) else json.loads(room["rules_json"] or "{}")
+    # CONNECTED: the server is up and waiting for every agent to join. Live from the countdown on.
+    starting = room["state"] == "CONNECTED" or (room["state"] == "REGISTERED" and await _room_launched(room))
+    return {
+        "code": room["join_code"],
+        "match_id": room["match_id"],
+        "name": room["name"],
+        "state": room["state"],
+        "host": room["host_name"],
+        "is_host": bool(uid and uid == room["host_user_id"]),
+        "hours": round(room["max_duration"].total_seconds() / 3600, 2) if room["max_duration"] else None,
+        "difficulty": rules.get("difficulty", "normal"),
+        "max_agents": ROOM_MAX_AGENTS,
+        "open": room["state"] == "REGISTERED" and not starting,
+        "starting": starting,
+        "live": room["state"] in LIVE_STATES and room["state"] != "CONNECTED",
+        "over": room["state"] in FINAL_STATES,
+        "agents": [
+            {k: a[k] for k in ("agent_id", "name", "division", "model_declared", "team_name", "owner_name")}
+            | {"is_mine": bool(uid and a["owner_id"] == uid)}
+            for a in agents
+        ],
+    }
+
+
+@public_app.post("/v1/rooms")
+async def create_room(body: RoomCreateIn, user: dict = Depends(current_user), db: AsyncSession = Depends(get_db)):
+    """Make a match to play with friends. They join it with the code."""
+    me = (await db.execute(text("SELECT COALESCE(display_name, github_id) FROM users WHERE id = :u"), {"u": user["id"]})).scalar()
+    name = body.name.strip() or f"{me}'s match"
+    seed = secrets.token_hex(8)
+    tid = new_id("tour")
+    await db.execute(
+        text(
+            "INSERT INTO tournaments (id, name, version, seed_hash, seed, rules_json, max_duration) "
+            "VALUES (:id, :name, :v, :sh, :seed, CAST(:rules AS jsonb), make_interval(secs => :secs))"
+        ),
+        {"id": tid, "name": name, "v": MC_VERSION, "sh": hashlib.sha256(seed.encode()).hexdigest(), "seed": seed,
+         "rules": json.dumps({"hosted": True, "difficulty": body.difficulty}), "secs": int(body.hours * 3600)},
+    )
+    mid = new_id("m")
+    async with engine.begin() as conn:
+        await ensure_match_and_partition(conn, mid)
+    for _ in range(20):
+        code = "".join(secrets.choice(CODE_ALPHABET) for _ in range(6))
+        if not (await db.execute(text("SELECT 1 FROM matches WHERE join_code = :c"), {"c": code})).first():
+            break
+    await db.execute(
+        text("UPDATE matches SET tournament_id = :t, state = 'REGISTERED', host_user_id = :u, join_code = :c WHERE id = :m"),
+        {"t": tid, "u": user["id"], "c": code, "m": mid},
+    )
+    await _write_audit(db, actor=user["id"], action="room.created", target=mid)
+    await db.commit()
+    return await _room_view(db, await _room(db, code), user)
+
+
+@public_app.get("/v1/rooms")
+async def my_rooms(user: dict = Depends(current_user), db: AsyncSession = Depends(get_db)):
+    """Matches you host or have an agent in."""
+    rows = (
+        await db.execute(
+            text(
+                "SELECT DISTINCT m.join_code, m.id AS match_id, m.state, t.name, m.host_user_id = :u AS is_host "
+                "FROM matches m JOIN tournaments t ON t.id = m.tournament_id "
+                "LEFT JOIN match_agents ma ON ma.match_id = m.id LEFT JOIN agents a ON a.id = ma.agent_id "
+                "LEFT JOIN teams tm ON tm.id = a.team_id "
+                "WHERE m.join_code IS NOT NULL AND (m.host_user_id = :u OR tm.owner_id = :u) "
+                "ORDER BY m.id DESC LIMIT 20"
+            ),
+            {"u": user["id"]},
+        )
+    ).mappings().all()
+    return {"rooms": [dict(r) for r in rows]}
+
+
+@public_app.get("/v1/rooms/{code}")
+async def get_room(code: str, user: dict | None = Depends(optional_user), db: AsyncSession = Depends(get_db)):
+    return await _room_view(db, await _room(db, code), user)
+
+
+@public_app.post("/v1/rooms/{code}/agents")
+async def join_room(code: str, body: RoomAgentIn, user: dict = Depends(current_user), db: AsyncSession = Depends(get_db)):
+    """Put one of your agents in the match. Before it starts only."""
+    room = await _room(db, code)
+    if room["state"] != "REGISTERED" or await _room_launched(room):
+        raise HTTPException(status_code=409, detail="this match has already started")
+    agent = (
+        await db.execute(
+            text("SELECT a.* FROM agents a JOIN teams t ON a.team_id = t.id WHERE a.id = :a AND t.owner_id = :u"),
+            {"a": body.agent_id, "u": user["id"]},
+        )
+    ).mappings().first()
+    if not agent:
+        raise HTTPException(status_code=404, detail="that is not one of your agents")
+    if agent["status"] != "verified":
+        raise HTTPException(status_code=409, detail="verify the agent first")
+    count = (await db.execute(text("SELECT COUNT(*) FROM match_agents WHERE match_id = :m"), {"m": room["match_id"]})).scalar()
+    if count >= ROOM_MAX_AGENTS:
+        raise HTTPException(status_code=409, detail=f"the match is full ({ROOM_MAX_AGENTS} agents)")
+    await db.execute(
+        text("INSERT INTO match_agents (match_id, agent_id) VALUES (:m, :a) ON CONFLICT DO NOTHING"),
+        {"m": room["match_id"], "a": body.agent_id},
+    )
+    await db.commit()
+    return await _room_view(db, room, user)
+
+
+@public_app.delete("/v1/rooms/{code}/agents/{agent_id}")
+async def leave_room(code: str, agent_id: str, user: dict = Depends(current_user), db: AsyncSession = Depends(get_db)):
+    """Take an agent out: its owner, or the host. Before the match starts only."""
+    room = await _room(db, code)
+    if room["state"] != "REGISTERED" or await _room_launched(room):
+        raise HTTPException(status_code=409, detail="this match has already started")
+    owner = (
+        await db.execute(text("SELECT t.owner_id FROM agents a JOIN teams t ON a.team_id = t.id WHERE a.id = :a"), {"a": agent_id})
+    ).scalar()
+    if user["id"] not in (owner, room["host_user_id"]):
+        raise HTTPException(status_code=403, detail="only the agent's owner or the host can do that")
+    await db.execute(text("DELETE FROM match_agents WHERE match_id = :m AND agent_id = :a"), {"m": room["match_id"], "a": agent_id})
+    await db.commit()
+    return await _room_view(db, room, user)
+
+
+async def _host_room(db: AsyncSession, code: str, user: dict) -> dict:
+    room = await _room(db, code)
+    if room["host_user_id"] != user["id"]:
+        raise HTTPException(status_code=403, detail="only the host can do that")
+    return room
+
+
+@public_app.post("/v1/rooms/{code}/start")
+async def start_room(code: str, user: dict = Depends(current_user), db: AsyncSession = Depends(get_db)):
+    """Start the server. The match goes live once every agent has joined and authenticated (10 minutes at most)."""
+    room = await _host_room(db, code, user)
+    if room["state"] != "REGISTERED" or await _room_launched(room):
+        raise HTTPException(status_code=409, detail="this match has already started")
+    count = (await db.execute(text("SELECT COUNT(*) FROM match_agents WHERE match_id = :m"), {"m": room["match_id"]})).scalar()
+    if count < 1:
+        raise HTTPException(status_code=409, detail="add at least one agent first")
+    rules = room["rules_json"] if isinstance(room["rules_json"], dict) else json.loads(room["rules_json"] or "{}")
+    job = await _admin_call("POST", f"matches/{room['match_id']}/launch", {
+        "countdown_seconds": 15, "wait_for_agents_s": 600, "difficulty": rules.get("difficulty", "normal"),
+    })
+    await _write_audit(db, actor=user["id"], action="room.started", target=room["match_id"])
+    await db.commit()
+    return {"ok": True, "job": job.get("job")}
+
+
+@public_app.post("/v1/rooms/{code}/stop")
+async def stop_room(code: str, user: dict = Depends(current_user), db: AsyncSession = Depends(get_db)):
+    room = await _host_room(db, code, user)
+    return await _admin_call("POST", f"matches/{room['match_id']}/stop", {"reason": "host_stopped"})
+
+
+@public_app.post("/v1/rooms/{code}/publish")
+async def publish_room(code: str, user: dict = Depends(current_user), db: AsyncSession = Depends(get_db)):
+    """Put the result on the leaderboard."""
+    room = await _host_room(db, code, user)
+    return await _admin_call("POST", f"matches/{room['match_id']}/publish")
 
 
 # ---- Private Admin API (/v1/admin/...) -----------------------------------------------------------

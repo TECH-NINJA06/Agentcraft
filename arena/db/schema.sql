@@ -2,6 +2,7 @@ CREATE TABLE IF NOT EXISTS users (
     id TEXT PRIMARY KEY,
     email TEXT UNIQUE,
     github_id TEXT UNIQUE NOT NULL,
+    display_name TEXT, -- GitHub username, shown on the website
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
@@ -43,8 +44,11 @@ CREATE TABLE IF NOT EXISTS matches (
     state TEXT NOT NULL DEFAULT 'REGISTERED',
     started_at TIMESTAMPTZ,
     ended_at TIMESTAMPTZ,
-    final_log_hash TEXT
+    final_log_hash TEXT,
+    host_user_id TEXT, -- hosted matches: who made it on the website
+    join_code TEXT     -- and the code friends join it with
 );
+CREATE UNIQUE INDEX IF NOT EXISTS idx_matches_join_code ON matches (join_code) WHERE join_code IS NOT NULL;
 
 CREATE TABLE IF NOT EXISTS match_agents (
     match_id TEXT NOT NULL REFERENCES matches(id) ON DELETE CASCADE,

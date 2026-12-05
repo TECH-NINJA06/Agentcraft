@@ -7,8 +7,7 @@ import { API_URL } from "@/lib/api";
 import { PortalMeResponse, TournamentSummary } from "@/lib/types";
 import { ConnectionCard } from "./ConnectionCard";
 
-const TOKEN_STORAGE_KEY = "arena_user_token";
-const GITHUB_CLIENT_ID = process.env.NEXT_PUBLIC_GITHUB_CLIENT_ID ?? "";
+import { AFTER_LOGIN_KEY, GITHUB_CLIENT_ID, TOKEN_STORAGE_KEY } from "@/lib/session";
 
 export function TeamPortal() {
   const searchParams = useSearchParams();
@@ -90,6 +89,15 @@ export function TeamPortal() {
         const data = await res.json().catch(() => ({}));
         if (!res.ok) throw new Error(data.detail || `Auth failed (HTTP ${res.status})`);
         localStorage.setItem(TOKEN_STORAGE_KEY, data.token);
+        // Signed in from a match lobby: go back there.
+        const back = localStorage.getItem(AFTER_LOGIN_KEY);
+        if (back) {
+          localStorage.removeItem(AFTER_LOGIN_KEY);
+          if (back.startsWith("/")) {
+            window.location.href = back;
+            return;
+          }
+        }
         setToken(data.token);
         await loadWorkspace(data.token);
       } catch (err) {

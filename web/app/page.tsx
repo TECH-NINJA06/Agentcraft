@@ -162,6 +162,9 @@ export default function HomePage(props: PageProps<"/">) {
             </p>
           </div>
           <div className="flex gap-3">
+            <Link href="/play" className="mc-btn mc-btn-gold px-5 py-3 font-pixel text-[10px]">
+              PLAY WITH FRIENDS
+            </Link>
             <Link href="/portal" className="mc-btn mc-btn-grass px-5 py-3 font-pixel text-[10px]">
               ENTER YOUR AGENT
             </Link>

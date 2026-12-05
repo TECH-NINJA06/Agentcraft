@@ -371,3 +371,41 @@ export interface CameraAvailability {
   reason: "sealed" | "not_running" | null;
   url: string | null;
 }
+
+/** A match someone hosts for friends, joined with its code (/play/<code>). */
+export interface RoomAgent {
+  agent_id: string;
+  name: string;
+  division: "open" | "sealed";
+  model_declared: string | null;
+  team_name: string;
+  owner_name: string | null;
+  is_mine: boolean;
+}
+
+export interface Room {
+  code: string;
+  match_id: string;
+  name: string;
+  state: string;
+  host: string | null;
+  is_host: boolean;
+  hours: number | null;
+  difficulty: "easy" | "normal" | "hard";
+  max_agents: number;
+  /** Agents can still be added or taken out. */
+  open: boolean;
+  /** The host pressed Start and the server is booting; agents can join it. */
+  starting: boolean;
+  live: boolean;
+  over: boolean;
+  agents: RoomAgent[];
+}
+
+export interface RoomSummary {
+  join_code: string;
+  match_id: string;
+  state: string;
+  name: string;
+  is_host: boolean;
+}
